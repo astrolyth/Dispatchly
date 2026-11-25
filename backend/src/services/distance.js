@@ -19,12 +19,15 @@ function pickPreviousStamp(
   rows,
   { userId, ticketId, before, lookbackHours = DISPATCH_LOOKBACK_HOURS }
 ) {
+  // Callers pass req.params strings; pg returns integer ids as numbers.
+  const uid = Number(userId);
+  const tid = Number(ticketId);
   const end = new Date(before).getTime();
   const start = end - lookbackHours * 3600 * 1000;
   let best = null;
   let bestAt = -Infinity;
   for (const r of rows) {
-    if (r.user_id !== userId || r.ticket_id === ticketId) continue;
+    if (Number(r.user_id) !== uid || Number(r.ticket_id) === tid) continue;
     const at = new Date(r.captured_at).getTime();
     if (at >= end || at < start || at <= bestAt) continue;
     best = r;

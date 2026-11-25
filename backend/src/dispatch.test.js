@@ -247,3 +247,16 @@ test('roadDistanceKm reports the haversine method in phase 1', async () => {
   const none = await roadDistanceKm(null, { lat: 0, lng: 0 });
   assert.equal(none.km, null);
 });
+
+test('pickPreviousStamp coerces string ids from request params', () => {
+  const { pickPreviousStamp } = require('./services/distance');
+  const before = new Date('2026-11-25T12:00:00Z');
+  const rows = [
+    { ticket_id: 99, user_id: 7, captured_at: new Date('2026-11-25T11:50:00Z'), lat: 1, lng: 1 }, // other tech
+    { ticket_id: 42, user_id: 5, captured_at: new Date('2026-11-25T11:55:00Z'), lat: 2, lng: 2 }, // this ticket
+    { ticket_id: 41, user_id: 5, captured_at: new Date('2026-11-25T11:30:00Z'), lat: 3, lng: 3 }, // the answer
+    { ticket_id: 40, user_id: 5, captured_at: new Date('2026-11-25T09:00:00Z'), lat: 4, lng: 4 }, // older
+  ];
+  const got = pickPreviousStamp(rows, { userId: '5', ticketId: '42', before, lookbackHours: 16 });
+  assert.equal(got.ticket_id, 41);
+});
