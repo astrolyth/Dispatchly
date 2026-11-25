@@ -21,8 +21,15 @@ const {
   getDispatch,
   createDispatch,
   cancelDispatch,
+  transition,
 } = require('../controllers/dispatchController');
-const { CAN_ESCALATE, CAN_RESOLVE, CAN_CONVERT_KB, CAN_DISPATCH } = require('../config/constants');
+const {
+  CAN_ESCALATE,
+  CAN_RESOLVE,
+  CAN_CONVERT_KB,
+  CAN_DISPATCH,
+  CAN_FIELD_WORK,
+} = require('../config/constants');
 
 // All ticket routes require authentication
 router.use(requireAuth);
@@ -71,6 +78,18 @@ router.post(
   requireRole(...CAN_DISPATCH),
   requireTicketAccess,
   cancelDispatch
+);
+router.post(
+  '/:id/dispatch/en-route',
+  requireRole(...CAN_FIELD_WORK),
+  requireTicketAccess,
+  transition('en_route')
+);
+router.post(
+  '/:id/dispatch/on-site',
+  requireRole(...CAN_FIELD_WORK),
+  requireTicketAccess,
+  transition('on_site')
 );
 
 // Assignment accept / decline — technicians only

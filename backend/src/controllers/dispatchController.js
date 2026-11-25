@@ -1,10 +1,12 @@
 const pool = require('../db/pool');
-const { CAN_FIELD_WORK, REQUESTER_ROLES } = require('../config/constants');
+const { CAN_FIELD_WORK, REQUESTER_ROLES, DISPATCH_LOOKBACK_HOURS } = require('../config/constants');
 const { enrich } = require('../utils/sla');
-const { notify } = require('../services/notifier');
+const { notify, notifyMany } = require('../services/notifier');
 const { findBestAgent } = require('../services/skillsRouter');
 const { withTransaction } = require('../db/tx');
-const { assertTransition } = require('../services/dispatchState');
+const { assertTransition, ticketStatusFor } = require('../services/dispatchState');
+const { validateStamp } = require('../utils/coords');
+const { haversineKm, pickPreviousStamp, roadDistanceKm } = require('../services/distance');
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -312,6 +314,217 @@ const getDispatch = async (req, res, next) => {
   }
 };
 
+// ─── Technician endpoints ─────────────────────────────────────────────────────
+
+/**
+ * GET /api/dispatch/mine
+ */
+const getMyJobs = async (req, res, next) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT t.*,
+              d.state AS dispatch_state,
+              d.scheduled_for,
+              d.dispatched_at,
+              d.en_route_at,
+              d.on_site_at,
+              d.work_complete_at
+       FROM tickets t
+       JOIN ticket_dispatch d ON d.ticket_id = t.id
+       WHERE t.assigned_to_user_id = $1
+         AND t.requires_onsite = TRUE
+         AND t.status <> 'Closed'
+       ORDER BY t.priority ASC, COALESCE(d.scheduled_for, d.dispatched_at) ASC`,
+      [req.user.userId]
+    );
+    res.json(rows.map(enrich));
+  } catch (err) {
+    next(err);
+  }
+};
+
+const ACTION_STAMP = {
+  en_route: { kind: 'depart', state: 'en_route' },
+  on_site: { kind: 'arrive', state: 'on_site' },
+};
+
+/**
+ * POST /api/tickets/:id/dispatch/en-route | on-site
+ * Body: { lat, lng, accuracy_m, source, device_captured_at } (see utils/coords)
+ */
+const transition = (action) => async (req, res, next) => {
+  try {
+    const ticketId = Number(req.params.id);
+    if (!Number.isInteger(ticketId) || ticketId <= 0) {
+      return res.status(400).json({ error: 'Invalid ticket id' });
+    }
+    const { kind, state: toState } = ACTION_STAMP[action];
+    const userId = Number(req.user.userId);
+
+    const result = await withTransaction(async (client) => {
+      // The row lock serialises concurrent requests for the same ticket
+      const {
+        rows: [dispatch],
+      } = await client.query('SELECT * FROM ticket_dispatch WHERE ticket_id = $1 FOR UPDATE', [
+        ticketId,
+      ]);
+      if (!dispatch) throw httpError(404, 'Dispatch not found');
+
+      const {
+        rows: [ticket],
+      } = await client.query(
+        'SELECT assigned_to_user_id, assignment_status, status, created_by_user_id FROM tickets WHERE id = $1',
+        [ticketId]
+      );
+      if (!ticket) throw httpError(404, 'Ticket not found');
+
+      const stamp = validateStamp(req.body);
+      if (!stamp.ok) throw httpError(400, stamp.error);
+      const pos = stamp.value;
+
+      // Retry of a request that already worked: must precede assertTransition (which would 409 it)
+      if (dispatch.state === toState) return { status: 200, body: dispatch };
+
+      try {
+        assertTransition(dispatch.state, action, {
+          assignmentStatus: ticket.assignment_status,
+          isAssignedTechnician: ticket.assigned_to_user_id === req.user.userId,
+          isDispatcher: false,
+        });
+      } catch (err) {
+        if (!err.status) throw err;
+        return { status: err.status, body: { error: err.message, state: dispatch.state } };
+      }
+
+      let mine = null;
+      if (pos.source !== 'unavailable') {
+        await client.query(
+          `INSERT INTO dispatch_stamps
+             (ticket_id, user_id, kind, lat, lng, accuracy_m, source, device_captured_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           ON CONFLICT (ticket_id, kind) DO NOTHING`,
+          [
+            ticketId,
+            userId,
+            kind,
+            pos.lat,
+            pos.lng,
+            pos.accuracy_m,
+            pos.source,
+            pos.device_captured_at,
+          ]
+        );
+        ({
+          rows: [mine],
+        } = await client.query(
+          'SELECT lat, lng, captured_at FROM dispatch_stamps WHERE ticket_id = $1 AND kind = $2',
+          [ticketId, kind]
+        ));
+      }
+
+      let travelKm = null;
+      let travelMinutes = null;
+      let method = null;
+      let straightKm = null;
+      let prevTicketId = null;
+      let chainKm = null;
+
+      if (action === 'on_site' && mine) {
+        const {
+          rows: [depart],
+        } = await client.query(
+          `SELECT lat, lng, captured_at FROM dispatch_stamps WHERE ticket_id = $1 AND kind = 'depart'`,
+          [ticketId]
+        );
+        // No depart stamp (GPS refused en route): leave NULL, never invent a zero
+        if (depart) {
+          const road = await roadDistanceKm(depart, mine);
+          travelKm = road.km;
+          method = road.method;
+          straightKm = haversineKm(depart, mine);
+          travelMinutes = Math.round(
+            (new Date(mine.captured_at) - new Date(depart.captured_at)) / 60000
+          );
+        }
+      }
+
+      if (action === 'en_route' && mine) {
+        const { rows: recent } = await client.query(
+          `SELECT ticket_id, user_id, lat, lng, captured_at FROM dispatch_stamps
+           WHERE user_id = $1 AND captured_at > NOW() - make_interval(hours => $2)`,
+          [userId, DISPATCH_LOOKBACK_HOURS]
+        );
+        const prev = pickPreviousStamp(recent, {
+          userId,
+          ticketId,
+          before: mine.captured_at,
+        });
+        if (prev) {
+          prevTicketId = Number(prev.ticket_id);
+          chainKm = haversineKm(prev, mine);
+        }
+      }
+
+      const tsCol = action === 'en_route' ? 'en_route_at' : 'on_site_at';
+      const verified = dispatch.distance_verified && pos.verified;
+      const {
+        rows: [updated],
+      } = await client.query(
+        `UPDATE ticket_dispatch SET
+           state = $1, ${tsCol} = NOW(),
+           travel_km = COALESCE($2, travel_km),
+           travel_minutes = COALESCE($3, travel_minutes),
+           distance_method = COALESCE($4, distance_method),
+           straight_km = COALESCE($5, straight_km),
+           prev_ticket_id = COALESCE($6, prev_ticket_id),
+           chain_km = COALESCE($7, chain_km),
+           distance_verified = $8,
+           updated_at = NOW()
+         WHERE ticket_id = $9 RETURNING *`,
+        [
+          toState,
+          travelKm,
+          travelMinutes,
+          method,
+          straightKm,
+          prevTicketId,
+          chainKm,
+          verified,
+          ticketId,
+        ]
+      );
+
+      const ticketStatus = ticketStatusFor(action);
+      if (ticketStatus && ticket.status === 'New') {
+        await client.query('UPDATE tickets SET status = $1, updated_at = NOW() WHERE id = $2', [
+          ticketStatus,
+          ticketId,
+        ]);
+      }
+      return {
+        status: 200,
+        body: updated,
+        notify: [dispatch.dispatched_by_user_id, ticket.created_by_user_id],
+      };
+    });
+
+    // After commit, so a rolled-back transition never notifies
+    if (result.notify) {
+      const label = action === 'en_route' ? 'is en route to' : 'has arrived at';
+      const who = [...new Set(result.notify.filter((id) => id && id !== req.user.userId))];
+      await notifyMany(
+        who,
+        ticketId,
+        `dispatch_${action}`,
+        `Technician ${label} ticket #${ticketId}`
+      );
+    }
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    next(err);
+  }
+};
+
 module.exports = {
   getBoard,
   getTechnicians,
@@ -319,4 +532,6 @@ module.exports = {
   createDispatch,
   cancelDispatch,
   getDispatch,
+  getMyJobs,
+  transition,
 };
