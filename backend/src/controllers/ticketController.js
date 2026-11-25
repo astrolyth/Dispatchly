@@ -1,5 +1,10 @@
 const pool = require('../db/pool');
-const { SLA_MINUTES, ESCALATION_TEAMS, REQUESTER_ROLES } = require('../config/constants');
+const {
+  SLA_MINUTES,
+  ESCALATION_TEAMS,
+  REQUESTER_ROLES,
+  CAN_DISPATCH,
+} = require('../config/constants');
 const { enrich } = require('../utils/sla');
 const { getCurrentOncallUser } = require('./oncallController');
 const { notify, notifyMany } = require('../services/notifier');
@@ -393,10 +398,28 @@ const updateTicket = async (req, res, next) => {
       'kb_article_id',
     ];
     // Only admin/manager can reassign tickets
-    if (['admin', 'manager'].includes(role)) ALLOWED.push('assigned_to_user_id', 'requires_onsite');
+    if (['admin', 'manager'].includes(role)) ALLOWED.push('assigned_to_user_id');
+    // Dispatchers already set this flag via POST /dispatch and the board, so agents get the toggle too
+    if (CAN_DISPATCH.includes(role)) ALLOWED.push('requires_onsite');
     // Form posts can send the string "false", which is truthy: coerce explicitly
     if (req.body.requires_onsite !== undefined) {
       req.body.requires_onsite = [true, 'true', 'on', '1', 1].includes(req.body.requires_onsite);
+    }
+    // Clearing the flag hides the ticket from the board and /field — an in-flight visit would be
+    // stranded with no legal next action anywhere. Cancel the dispatch first.
+    if (req.body.requires_onsite === false && ALLOWED.includes('requires_onsite')) {
+      const {
+        rows: [live],
+      } = await pool.query(
+        `SELECT state FROM ticket_dispatch
+         WHERE ticket_id = $1 AND state NOT IN ('closed','cancelled')`,
+        [req.params.id]
+      );
+      if (live) {
+        return res
+          .status(409)
+          .json({ error: `Visit is ${live.state}; cancel the dispatch before clearing this flag` });
+      }
     }
 
     const sets = [];
@@ -772,12 +795,18 @@ const declineAssignment = async (req, res, next) => {
       return res.status(400).json({ error: 'Assignment is not pending acceptance' });
     }
 
-    // Clear assignment
+    // Clear assignment — including the dispatch row, or the board shows the decliner's name
+    // against an unassigned ticket and a re-dispatch would keep that stale id.
     await pool.query(
       `UPDATE tickets
          SET assigned_to_user_id = NULL, assignment_status = 'unassigned', updated_at = NOW()
        WHERE id = $1`,
       [ticket.id]
+    );
+    await pool.query(
+      `UPDATE ticket_dispatch SET technician_user_id = NULL, updated_at = NOW()
+       WHERE ticket_id = $1 AND technician_user_id = $2`,
+      [ticket.id, userId]
     );
 
     // Notify admin/manager

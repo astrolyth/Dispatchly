@@ -203,10 +203,38 @@ test('pickPreviousStamp ignores other technicians and the current ticket', () =>
   const { pickPreviousStamp } = require('./services/distance');
   const before = new Date('2026-11-25T12:00:00Z');
   const rows = [
-    { ticket_id: 99, user_id: 7, captured_at: new Date('2026-11-25T11:50:00Z'), lat: 1, lng: 1 }, // other tech
-    { ticket_id: 42, user_id: 5, captured_at: new Date('2026-11-25T11:55:00Z'), lat: 2, lng: 2 }, // this ticket
-    { ticket_id: 41, user_id: 5, captured_at: new Date('2026-11-25T11:30:00Z'), lat: 3, lng: 3 }, // the answer
-    { ticket_id: 40, user_id: 5, captured_at: new Date('2026-11-25T09:00:00Z'), lat: 4, lng: 4 }, // older
+    {
+      ticket_id: 99,
+      user_id: 7,
+      kind: 'arrive',
+      captured_at: new Date('2026-11-25T11:50:00Z'),
+      lat: 1,
+      lng: 1,
+    }, // other tech
+    {
+      ticket_id: 42,
+      user_id: 5,
+      kind: 'arrive',
+      captured_at: new Date('2026-11-25T11:55:00Z'),
+      lat: 2,
+      lng: 2,
+    }, // this ticket
+    {
+      ticket_id: 41,
+      user_id: 5,
+      kind: 'arrive',
+      captured_at: new Date('2026-11-25T11:30:00Z'),
+      lat: 3,
+      lng: 3,
+    }, // the answer
+    {
+      ticket_id: 40,
+      user_id: 5,
+      kind: 'arrive',
+      captured_at: new Date('2026-11-25T09:00:00Z'),
+      lat: 4,
+      lng: 4,
+    }, // older
   ];
   const got = pickPreviousStamp(rows, { userId: 5, ticketId: 42, before, lookbackHours: 16 });
   assert.equal(got.ticket_id, 41);
@@ -217,7 +245,14 @@ test('pickPreviousStamp returns null outside the look-back window', () => {
   const before = new Date('2026-11-25T09:00:00Z');
   const rows = [
     // Friday afternoon, 17 hours earlier — must not chain to Monday morning.
-    { ticket_id: 30, user_id: 5, captured_at: new Date('2026-11-24T16:00:00Z'), lat: 1, lng: 1 },
+    {
+      ticket_id: 30,
+      user_id: 5,
+      kind: 'arrive',
+      captured_at: new Date('2026-11-24T16:00:00Z'),
+      lat: 1,
+      lng: 1,
+    },
   ];
   assert.equal(
     pickPreviousStamp(rows, { userId: 5, ticketId: 42, before, lookbackHours: 16 }),
@@ -230,7 +265,14 @@ test('pickPreviousStamp ignores stamps at or after the reference time', () => {
   const { pickPreviousStamp } = require('./services/distance');
   const before = new Date('2026-11-25T12:00:00Z');
   const rows = [
-    { ticket_id: 41, user_id: 5, captured_at: new Date('2026-11-25T12:30:00Z'), lat: 1, lng: 1 },
+    {
+      ticket_id: 41,
+      user_id: 5,
+      kind: 'arrive',
+      captured_at: new Date('2026-11-25T12:30:00Z'),
+      lat: 1,
+      lng: 1,
+    },
   ];
   assert.equal(
     pickPreviousStamp(rows, { userId: 5, ticketId: 42, before, lookbackHours: 16 }),
@@ -252,11 +294,162 @@ test('pickPreviousStamp coerces string ids from request params', () => {
   const { pickPreviousStamp } = require('./services/distance');
   const before = new Date('2026-11-25T12:00:00Z');
   const rows = [
-    { ticket_id: 99, user_id: 7, captured_at: new Date('2026-11-25T11:50:00Z'), lat: 1, lng: 1 }, // other tech
-    { ticket_id: 42, user_id: 5, captured_at: new Date('2026-11-25T11:55:00Z'), lat: 2, lng: 2 }, // this ticket
-    { ticket_id: 41, user_id: 5, captured_at: new Date('2026-11-25T11:30:00Z'), lat: 3, lng: 3 }, // the answer
-    { ticket_id: 40, user_id: 5, captured_at: new Date('2026-11-25T09:00:00Z'), lat: 4, lng: 4 }, // older
+    {
+      ticket_id: 99,
+      user_id: 7,
+      kind: 'arrive',
+      captured_at: new Date('2026-11-25T11:50:00Z'),
+      lat: 1,
+      lng: 1,
+    }, // other tech
+    {
+      ticket_id: 42,
+      user_id: 5,
+      kind: 'arrive',
+      captured_at: new Date('2026-11-25T11:55:00Z'),
+      lat: 2,
+      lng: 2,
+    }, // this ticket
+    {
+      ticket_id: 41,
+      user_id: 5,
+      kind: 'arrive',
+      captured_at: new Date('2026-11-25T11:30:00Z'),
+      lat: 3,
+      lng: 3,
+    }, // the answer
+    {
+      ticket_id: 40,
+      user_id: 5,
+      kind: 'arrive',
+      captured_at: new Date('2026-11-25T09:00:00Z'),
+      lat: 4,
+      lng: 4,
+    }, // older
   ];
   const got = pickPreviousStamp(rows, { userId: '5', ticketId: '42', before, lookbackHours: 16 });
   assert.equal(got.ticket_id, 41);
+});
+
+test('pickPreviousStamp skips a depart stamp in favour of an older arrive', () => {
+  const { pickPreviousStamp } = require('./services/distance');
+  const before = new Date('2026-11-25T12:00:00Z');
+  const rows = [
+    // Spec §5.1: the previous location is a close, else an arrive. A depart is where the
+    // technician left from — chaining to it re-bills that job's travel as this job's dead-head.
+    {
+      ticket_id: 41,
+      user_id: 5,
+      kind: 'depart',
+      captured_at: new Date('2026-11-25T11:50:00Z'),
+      lat: 1,
+      lng: 1,
+    },
+    {
+      ticket_id: 41,
+      user_id: 5,
+      kind: 'arrive',
+      captured_at: new Date('2026-11-25T11:30:00Z'),
+      lat: 2,
+      lng: 2,
+    },
+  ];
+  const got = pickPreviousStamp(rows, { userId: 5, ticketId: 42, before, lookbackHours: 16 });
+  assert.equal(got.kind, 'arrive');
+  assert.equal(got.lat, 2);
+});
+
+test('pickPreviousStamp yields null when the only candidate stamp is a depart', () => {
+  const { pickPreviousStamp } = require('./services/distance');
+  const before = new Date('2026-11-25T12:00:00Z');
+  // GPS was denied on arrival at ticket 41, so only its depart exists. chain_km must stay
+  // NULL — "no claim made" — never the previous job's travel leg.
+  const rows = [
+    {
+      ticket_id: 41,
+      user_id: 5,
+      kind: 'depart',
+      captured_at: new Date('2026-11-25T11:00:00Z'),
+      lat: 1,
+      lng: 1,
+    },
+  ];
+  assert.equal(
+    pickPreviousStamp(rows, { userId: 5, ticketId: 42, before, lookbackHours: 16 }),
+    null
+  );
+});
+
+test('pickPreviousStamp prefers a more recent close over an arrive', () => {
+  const { pickPreviousStamp } = require('./services/distance');
+  const before = new Date('2026-11-25T12:00:00Z');
+  const rows = [
+    {
+      ticket_id: 41,
+      user_id: 5,
+      kind: 'arrive',
+      captured_at: new Date('2026-11-25T10:00:00Z'),
+      lat: 1,
+      lng: 1,
+    },
+    {
+      ticket_id: 41,
+      user_id: 5,
+      kind: 'close',
+      captured_at: new Date('2026-11-25T11:00:00Z'),
+      lat: 2,
+      lng: 2,
+    },
+  ];
+  const got = pickPreviousStamp(rows, { userId: 5, ticketId: 42, before, lookbackHours: 16 });
+  assert.equal(got.kind, 'close');
+  assert.equal(got.lat, 2);
+});
+
+// ─── Source-text agreement checks (no DB, no server) ──────────────────────────
+
+const fs = require('node:fs');
+const path = require('node:path');
+const readSrc = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
+
+test('every per-visit ticket_dispatch column is reset by the re-dispatch ON CONFLICT', () => {
+  const migration = readSrc('migrations/023_dispatch_core.js');
+  const controller = readSrc('src/controllers/dispatchController.js');
+
+  const table = migration.match(/CREATE TABLE ticket_dispatch \(([\s\S]*?)\n {4}\)/);
+  assert.ok(table, 'could not find CREATE TABLE ticket_dispatch in migration 023');
+  const columns = table[1]
+    .split('\n')
+    .map((l) => l.match(/^\s{6}([a-z_]+)\s{2,}/))
+    .filter(Boolean)
+    .map((m) => m[1]);
+  assert.ok(columns.length > 20, `scrape found only ${columns.length} columns`);
+
+  // Identity and birth record are the only columns a revive keeps.
+  const KEPT = new Set(['id', 'ticket_id', 'created_at']);
+  const reset = controller.match(/ON CONFLICT \(ticket_id\) DO UPDATE([\s\S]*?)RETURNING \*/);
+  assert.ok(reset, "could not find createDispatch's ON CONFLICT DO UPDATE block");
+
+  // The whole COALESCE(...) mileage scheme assumes a revived row starts blank.
+  for (const col of columns) {
+    if (KEPT.has(col)) continue;
+    assert.ok(
+      new RegExp(`\\b${col}\\s*=`).test(reset[1]),
+      `ticket_dispatch.${col} is never reset by createDispatch's ON CONFLICT DO UPDATE SET — a revived dispatch would inherit the cancelled visit's value`
+    );
+  }
+});
+
+test('the distance_method roadDistanceKm reports is permitted by the CHECK constraint', async () => {
+  const migration = readSrc('migrations/023_dispatch_core.js');
+  const check = migration.match(/distance_method\s+TEXT CHECK \(distance_method IN \(([^)]*)\)\)/);
+  assert.ok(check, 'could not find the distance_method CHECK constraint in migration 023');
+  const allowed = check[1].split(',').map((v) => v.trim().replace(/^'|'$/g, ''));
+
+  const { roadDistanceKm } = require('./services/distance');
+  const { method } = await roadDistanceKm({ lat: 43.65, lng: -79.38 }, { lat: 45.42, lng: -75.7 });
+  assert.ok(
+    allowed.includes(method),
+    `roadDistanceKm returns method '${method}', which the distance_method CHECK does not allow (${allowed.join(', ')}) — the insert would fail at runtime`
+  );
 });

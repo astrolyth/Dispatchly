@@ -14,6 +14,10 @@ function haversineKm(a, b) {
   return 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, Math.max(0, Math.sqrt(h))));
 }
 
+// Spec §5.1: the previous location is the technician's `close`, else `arrive`. A `depart` is where
+// they left from, not where they ended up — chaining to it re-bills that job's travel as a dead-head.
+const PREVIOUS_KINDS = ['arrive', 'close'];
+
 // Latest stamp by this technician on another ticket, strictly before `before`, inside the window.
 function pickPreviousStamp(
   rows,
@@ -28,6 +32,7 @@ function pickPreviousStamp(
   let bestAt = -Infinity;
   for (const r of rows) {
     if (Number(r.user_id) !== uid || Number(r.ticket_id) === tid) continue;
+    if (!PREVIOUS_KINDS.includes(r.kind)) continue;
     const at = new Date(r.captured_at).getTime();
     if (at >= end || at < start || at <= bestAt) continue;
     best = r;
@@ -40,4 +45,4 @@ async function roadDistanceKm(a, b) {
   return { km: haversineKm(a, b), method: 'haversine' };
 }
 
-module.exports = { haversineKm, pickPreviousStamp, roadDistanceKm };
+module.exports = { haversineKm, pickPreviousStamp, roadDistanceKm, PREVIOUS_KINDS };

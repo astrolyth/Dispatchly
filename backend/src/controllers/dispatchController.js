@@ -6,7 +6,12 @@ const { findBestAgent } = require('../services/skillsRouter');
 const { withTransaction } = require('../db/tx');
 const { assertTransition, ticketStatusFor } = require('../services/dispatchState');
 const { validateStamp } = require('../utils/coords');
-const { haversineKm, pickPreviousStamp, roadDistanceKm } = require('../services/distance');
+const {
+  haversineKm,
+  pickPreviousStamp,
+  roadDistanceKm,
+  PREVIOUS_KINDS,
+} = require('../services/distance');
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -244,7 +249,12 @@ const cancelDispatch = async (req, res, next) => {
       const {
         rows: [d],
       } = await client.query(
-        `UPDATE ticket_dispatch SET state = $1, updated_at = NOW() WHERE ticket_id = $2 RETURNING *`,
+        // A cancelled visit makes no mileage claim: the distances go, the timestamps stay as a record.
+        `UPDATE ticket_dispatch SET state = $1,
+           travel_km = NULL, travel_minutes = NULL, prev_ticket_id = NULL, chain_km = NULL,
+           straight_km = NULL, distance_method = NULL,
+           updated_at = NOW()
+         WHERE ticket_id = $2 RETURNING *`,
         [toState, ticketId]
       );
       // Only clear the assignment if this dispatch owns it
@@ -373,7 +383,9 @@ const transition = (action) => async (req, res, next) => {
       const {
         rows: [ticket],
       } = await client.query(
-        'SELECT assigned_to_user_id, assignment_status, status, created_by_user_id FROM tickets WHERE id = $1',
+        // Locked too: a concurrent accept/decline or reassignment must not interleave with a transition.
+        `SELECT assigned_to_user_id, assignment_status, status, created_by_user_id
+         FROM tickets WHERE id = $1 FOR UPDATE`,
         [ticketId]
       );
       if (!ticket) throw httpError(404, 'Ticket not found');
@@ -384,10 +396,17 @@ const transition = (action) => async (req, res, next) => {
 
       // Actor check precedes the idempotency short-circuit: a retry must not be a way past authorisation.
       if (ticket.assigned_to_user_id !== userId) {
+        return { status: 403, body: { error: `Only the technician may perform ${action}` } };
+      }
+      // The dispatch row owns the visit's mileage: a takeover mid-visit would attribute A's leg to B.
+      if (dispatch.technician_user_id != null && Number(dispatch.technician_user_id) !== userId) {
         return {
-          status: 403,
-          body: { error: `Only the technician may perform ${action}`, state: dispatch.state },
+          status: 409,
+          body: { error: 'Another technician is already on this visit; re-dispatch it first' },
         };
+      }
+      if (['Resolved', 'Closed'].includes(ticket.status)) {
+        return { status: 409, body: { error: `Ticket is ${ticket.status}` } };
       }
       // Retry of a request that already worked: must precede assertTransition (which would 409 it)
       if (dispatch.state === toState) return { status: 200, body: dispatch };
@@ -458,9 +477,10 @@ const transition = (action) => async (req, res, next) => {
 
       if (action === 'en_route' && mine) {
         const { rows: recent } = await client.query(
-          `SELECT ticket_id, user_id, lat, lng, captured_at FROM dispatch_stamps
-           WHERE user_id = $1 AND captured_at > NOW() - make_interval(hours => $2)`,
-          [userId, DISPATCH_LOOKBACK_HOURS]
+          `SELECT ticket_id, user_id, kind, lat, lng, captured_at FROM dispatch_stamps
+           WHERE user_id = $1 AND kind = ANY($2)
+             AND captured_at > NOW() - make_interval(hours => $3)`,
+          [userId, PREVIOUS_KINDS, DISPATCH_LOOKBACK_HOURS]
         );
         const prev = pickPreviousStamp(recent, {
           userId,
@@ -481,6 +501,7 @@ const transition = (action) => async (req, res, next) => {
       } = await client.query(
         `UPDATE ticket_dispatch SET
            state = $1, ${tsCol} = NOW(),
+           technician_user_id = COALESCE(technician_user_id, $10),
            travel_km = COALESCE($2, travel_km),
            travel_minutes = COALESCE($3, travel_minutes),
            distance_method = COALESCE($4, distance_method),
@@ -500,6 +521,7 @@ const transition = (action) => async (req, res, next) => {
           chainKm,
           verified,
           ticketId,
+          userId,
         ]
       );
 
