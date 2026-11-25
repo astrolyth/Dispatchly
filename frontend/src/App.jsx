@@ -7,6 +7,8 @@ import ChangeDetailPage, { changeDetailAction, changeDetailLoader } from './page
 import ChangesPage, { changesAction, changesLoader } from './pages/ChangesPage';
 import DashboardPage, { dashboardLoader } from './pages/DashboardPage';
 import DispatchBoardPage, { dispatchBoardAction, dispatchBoardLoader } from './pages/DispatchBoardPage';
+import FieldJobPage, { fieldJobAction, fieldJobLoader } from './pages/FieldJobPage';
+import FieldJobsPage, { fieldJobsLoader } from './pages/FieldJobsPage';
 import { KbArticlePage, kbArticleLoader } from './pages/KbArticlePage';
 import { KbPage, kbLoader } from './pages/KbPage';
 import LoginPage, { loginAction } from './pages/LoginPage';
@@ -141,6 +143,15 @@ const router = createBrowserRouter([
         element: <DispatchBoardPage />,
         loader: dispatchBoardLoader,
         action: dispatchBoardAction,
+      },
+
+      // Technician field view
+      { path: 'field', element: <FieldJobsPage />, loader: fieldJobsLoader },
+      {
+        path: 'field/:id',
+        element: <FieldJobPage />,
+        loader: fieldJobLoader,
+        action: fieldJobAction,
       },
 
       // Skills management

@@ -1,5 +1,5 @@
 import { NavLink } from 'react-router-dom';
-import { CAN_DISPATCH, REQUESTER_ROLES, useCurrentUser } from '../../context/AuthContext';
+import { CAN_DISPATCH, CAN_FIELD_WORK, REQUESTER_ROLES, useCurrentUser } from '../../context/AuthContext';
 
 // Nav items visible to all authenticated users
 const CORE_NAV = [
@@ -61,6 +61,17 @@ const CORE_NAV = [
     ),
   },
 ];
+
+const FIELD_NAV = {
+  to: '/field',
+  label: 'My Jobs',
+  icon: (
+    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8}
+        d="M21 13.255A23.931 23.931 0 0112 15c-3.183 0-6.22-.62-9-1.745M16 6V4a2 2 0 00-2-2h-4a2 2 0 00-2 2v2m4 6h.01M5 20h14a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+    </svg>
+  ),
+};
 
 // Staff-only nav items
 const STAFF_NAV = [
@@ -252,6 +263,7 @@ export function Sidebar() {
         ))}
 
         {/* Staff-only: quick new ticket + problem/change management */}
+        {CAN_FIELD_WORK.includes(role) && <NavItem {...FIELD_NAV} />}
         {isStaff && <NavItem {...STAFF_NEW_TICKET} />}
         {isStaff &&
           STAFF_NAV.filter((item) => !item.dispatchOnly || CAN_DISPATCH.includes(role)).map(
