@@ -17,7 +17,8 @@ const {
 const { getApproval, approveTicket, rejectTicket } = require('../controllers/approvalController');
 const { getTimeEntries, logTime } = require('../controllers/timeController');
 const { getTicketProblems } = require('../controllers/problemController');
-const { CAN_ESCALATE, CAN_RESOLVE, CAN_CONVERT_KB } = require('../config/constants');
+const { getDispatch, createDispatch, cancelDispatch } = require('../controllers/dispatchController');
+const { CAN_ESCALATE, CAN_RESOLVE, CAN_CONVERT_KB, CAN_DISPATCH } = require('../config/constants');
 
 // All ticket routes require authentication
 router.use(requireAuth);
@@ -57,6 +58,11 @@ router.post(
   requireTicketAccess,
   logTime
 );
+
+// Field dispatch
+router.get('/:id/dispatch', requireTicketAccess, getDispatch);
+router.post('/:id/dispatch', requireRole(...CAN_DISPATCH), requireTicketAccess, createDispatch);
+router.post('/:id/dispatch/cancel', requireRole(...CAN_DISPATCH), requireTicketAccess, cancelDispatch);
 
 // Assignment accept / decline — technicians only
 router.post('/:id/accept', requireRole('technician', 'agent', 'specialist'), acceptAssignment);

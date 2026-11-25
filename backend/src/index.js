@@ -18,6 +18,7 @@ const changeRoutes       = require('./routes/changes');
 const departmentRoutes   = require('./routes/departments');
 const skillRoutes        = require('./routes/skills');
 const agentStatusRoutes  = require('./routes/agentStatus');
+const dispatchRoutes     = require('./routes/dispatch');
 
 const emailPoller     = require('./services/emailPoller');
 const slaMonitor      = require('./services/slaMonitor');
@@ -62,6 +63,7 @@ app.use('/api/changes',       changeRoutes);
 app.use('/api/departments',   departmentRoutes);
 app.use('/api/skills',        skillRoutes);
 app.use('/api/agent-status',  agentStatusRoutes);
+app.use('/api/dispatch',      dispatchRoutes);
 
 // ─── Global error handler ─────────────────────────────────────────────────────
 

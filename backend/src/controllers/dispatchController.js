@@ -1,0 +1,282 @@
+const pool = require('../db/pool');
+const { CAN_FIELD_WORK } = require('../config/constants');
+const { enrich } = require('../utils/sla');
+const { notify } = require('../services/notifier');
+const { findBestAgent } = require('../services/skillsRouter');
+const { withTransaction } = require('../db/tx');
+const { assertTransition } = require('../services/dispatchState');
+
+const httpError = (status, message) => Object.assign(new Error(message), { status });
+
+// ─── Dispatcher endpoints ─────────────────────────────────────────────────────
+
+/**
+ * GET /api/dispatch
+ * Query: state, technician_id, priority
+ */
+const getBoard = async (req, res, next) => {
+  try {
+    const { state, technician_id, priority } = req.query;
+    const conditions = ['t.requires_onsite = TRUE', "t.status NOT IN ('Closed')"];
+    const values = [];
+    if (state) {
+      values.push(state);
+      conditions.push(`d.state = $${values.length}`);
+    }
+    if (technician_id) {
+      values.push(technician_id);
+      conditions.push(`d.technician_user_id = $${values.length}`);
+    }
+    if (priority) {
+      values.push(priority);
+      conditions.push(`t.priority = $${values.length}`);
+    }
+
+    const { rows } = await pool.query(
+      `SELECT t.*,
+              d.state AS dispatch_state,
+              d.technician_user_id,
+              tu.name AS technician_name,
+              d.scheduled_for,
+              d.dispatched_at,
+              d.en_route_at,
+              d.on_site_at,
+              d.work_complete_at
+       FROM tickets t
+       LEFT JOIN ticket_dispatch d ON d.ticket_id = t.id
+       LEFT JOIN users tu ON tu.id = d.technician_user_id
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY t.priority ASC, t.created_at ASC`,
+      values
+    );
+    res.json(rows.map(enrich));
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * GET /api/dispatch/technicians
+ */
+const getTechnicians = async (_req, res, next) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT u.id, u.name, u.role, u.current_status, u.current_status_since,
+              (
+                SELECT COUNT(*)::int
+                FROM tickets t2
+                WHERE t2.assigned_to_user_id = u.id
+                  AND t2.status NOT IN ('Resolved','Closed','Pending Approval')
+              ) AS open_tickets,
+              cd.ticket_id AS current_ticket_id,
+              cd.state AS current_dispatch_state,
+              cd.scheduled_for AS current_scheduled_for,
+              ls.lat AS last_lat,
+              ls.lng AS last_lng,
+              ls.captured_at AS last_seen_at
+       FROM users u
+       LEFT JOIN LATERAL (
+         SELECT d.ticket_id, d.state, d.scheduled_for
+         FROM ticket_dispatch d
+         WHERE d.technician_user_id = u.id AND d.state NOT IN ('closed','cancelled')
+         ORDER BY d.dispatched_at DESC
+         LIMIT 1
+       ) cd ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT s.lat, s.lng, s.captured_at
+         FROM dispatch_stamps s
+         WHERE s.user_id = u.id
+         ORDER BY s.captured_at DESC
+         LIMIT 1
+       ) ls ON TRUE
+       WHERE u.is_active = TRUE AND u.role = ANY($1)
+       ORDER BY u.name ASC`,
+      [CAN_FIELD_WORK]
+    );
+    res.json(rows);
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * GET /api/dispatch/suggest/:ticketId
+ */
+const suggestTechnician = async (req, res, next) => {
+  try {
+    const {
+      rows: [ticket],
+    } = await pool.query('SELECT * FROM tickets WHERE id = $1', [req.params.ticketId]);
+    if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
+    const suggested = await findBestAgent(ticket);
+    res.json({ suggested: suggested ?? null });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * POST /api/tickets/:id/dispatch
+ * Body: { technician_user_id?, scheduled_for? }
+ */
+const createDispatch = async (req, res, next) => {
+  try {
+    const ticketId = Number(req.params.id);
+    const { technician_user_id, scheduled_for } = req.body;
+    const techId = technician_user_id == null ? null : Number(technician_user_id);
+
+    if (scheduled_for != null && Number.isNaN(Date.parse(scheduled_for))) {
+      return res.status(400).json({ error: 'scheduled_for must be a valid date' });
+    }
+    if (techId !== null) {
+      const {
+        rows: [tech],
+      } = await pool.query(
+        'SELECT id FROM users WHERE id = $1 AND is_active = TRUE AND role = ANY($2)',
+        [techId, CAN_FIELD_WORK]
+      );
+      if (!tech) {
+        return res
+          .status(400)
+          .json({ error: 'technician_user_id must be an active field technician' });
+      }
+    }
+
+    const { dispatch, ticket } = await withTransaction(async (client) => {
+      const {
+        rows: [existing],
+      } = await client.query(
+        'SELECT state, technician_user_id FROM ticket_dispatch WHERE ticket_id = $1 FOR UPDATE',
+        [ticketId]
+      );
+      // Only a not-yet-started or cancelled dispatch can be (re)issued
+      if (existing && !['scheduled', 'cancelled'].includes(existing.state)) {
+        throw httpError(409, `Ticket is already dispatched (${existing.state})`);
+      }
+      // A cancelled dispatch has no technician; a scheduled one keeps its own unless replaced
+      const keepTech = existing?.state === 'scheduled' ? existing.technician_user_id : null;
+
+      const {
+        rows: [t],
+      } = await client.query(
+        `UPDATE tickets SET requires_onsite = TRUE, updated_at = NOW() WHERE id = $1 RETURNING *`,
+        [ticketId]
+      );
+      const {
+        rows: [d],
+      } = await client.query(
+        `INSERT INTO ticket_dispatch (ticket_id, dispatched_by_user_id, scheduled_for, technician_user_id)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (ticket_id) DO UPDATE
+           SET scheduled_for = EXCLUDED.scheduled_for,
+               technician_user_id = EXCLUDED.technician_user_id,
+               dispatched_by_user_id = EXCLUDED.dispatched_by_user_id,
+               state = 'scheduled',
+               updated_at = NOW()
+         RETURNING *`,
+        [ticketId, req.user.userId, scheduled_for ?? null, techId ?? keepTech]
+      );
+      if (techId !== null) {
+        await client.query(
+          `UPDATE tickets
+             SET assigned_to_user_id = $1, assignment_status = 'pending_acceptance', updated_at = NOW()
+           WHERE id = $2`,
+          [techId, ticketId]
+        );
+      }
+      return { dispatch: d, ticket: t };
+    });
+
+    // After commit, so a rolled-back dispatch never notifies
+    if (techId !== null) {
+      await notify(
+        techId,
+        ticketId,
+        'ticket_assigned',
+        `You have been dispatched to ticket #${ticketId}: "${ticket.title.slice(0, 60)}"`
+      );
+    }
+
+    res.status(201).json(dispatch);
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * POST /api/tickets/:id/dispatch/cancel
+ * Body: { reason }
+ */
+const cancelDispatch = async (req, res, next) => {
+  try {
+    const ticketId = Number(req.params.id);
+    const { reason } = req.body;
+
+    const { dispatch, technicianId } = await withTransaction(async (client) => {
+      const {
+        rows: [current],
+      } = await client.query('SELECT * FROM ticket_dispatch WHERE ticket_id = $1 FOR UPDATE', [
+        ticketId,
+      ]);
+      if (!current) throw httpError(404, 'Dispatch not found');
+
+      const next = assertTransition(current.state, 'cancel', { isDispatcher: true });
+      const {
+        rows: [d],
+      } = await client.query(
+        `UPDATE ticket_dispatch SET state = $1, updated_at = NOW() WHERE ticket_id = $2 RETURNING *`,
+        [next, ticketId]
+      );
+      await client.query(
+        `UPDATE tickets
+           SET assigned_to_user_id = NULL, assignment_status = 'unassigned', updated_at = NOW()
+         WHERE id = $1`,
+        [ticketId]
+      );
+      return { dispatch: d, technicianId: current.technician_user_id };
+    });
+
+    if (technicianId) {
+      await notify(
+        technicianId,
+        ticketId,
+        'ticket_updated',
+        `Dispatch for ticket #${ticketId} was cancelled${reason ? `: ${reason}` : ''}`
+      );
+    }
+
+    res.json(dispatch);
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * GET /api/tickets/:id/dispatch
+ */
+const getDispatch = async (req, res, next) => {
+  try {
+    const {
+      rows: [dispatch],
+    } = await pool.query('SELECT * FROM ticket_dispatch WHERE ticket_id = $1', [req.params.id]);
+    if (!dispatch) return res.status(404).json({ error: 'Dispatch not found' });
+
+    const { rows: stamps } = await pool.query(
+      `SELECT kind, lat, lng, accuracy_m, source, captured_at
+       FROM dispatch_stamps WHERE ticket_id = $1 ORDER BY captured_at ASC`,
+      [req.params.id]
+    );
+    res.json({ ...dispatch, stamps });
+  } catch (err) {
+    next(err);
+  }
+};
+
+module.exports = {
+  getBoard,
+  getTechnicians,
+  suggestTechnician,
+  createDispatch,
+  cancelDispatch,
+  getDispatch,
+};
