@@ -85,3 +85,84 @@ test('ticketStatusFor maps only the transitions that move a ticket', () => {
   assert.equal(ticketStatusFor('on_site'), null);
   assert.equal(ticketStatusFor('cancel'), null);
 });
+
+test('validateStamp accepts numeric strings from a form body', () => {
+  const { validateStamp } = require('./utils/coords');
+  const r = validateStamp({ lat: '43.6532', lng: '-79.3832', accuracy_m: '12.5' });
+  assert.equal(r.ok, true);
+  assert.equal(r.value.lat, 43.6532);
+  assert.equal(r.value.lng, -79.3832);
+  assert.equal(r.value.accuracy_m, 12.5);
+  assert.equal(r.value.source, 'gps');
+  assert.equal(r.value.verified, true);
+});
+
+test('validateStamp rejects out-of-range and non-numeric coordinates', () => {
+  const { validateStamp } = require('./utils/coords');
+  for (const body of [
+    { lat: 91, lng: 0 },
+    { lat: -90.1, lng: 0 },
+    { lat: 0, lng: 180.5 },
+    { lat: 0, lng: -181 },
+    { lat: 'north', lng: 0 },
+    { lat: NaN, lng: 0 },
+    { lat: null, lng: 0 },
+    { lat: 0 },
+    { lng: 0 },
+    {},
+  ]) {
+    assert.equal(validateStamp(body).ok, false, JSON.stringify(body));
+  }
+});
+
+test('validateStamp treats 0,0 as a real coordinate', () => {
+  const { validateStamp } = require('./utils/coords');
+  assert.equal(validateStamp({ lat: 0, lng: 0 }).ok, true);
+});
+
+test('validateStamp marks a poor fix unverified but still accepts it', () => {
+  const { validateStamp } = require('./utils/coords');
+  const r = validateStamp({ lat: 43.65, lng: -79.38, accuracy_m: 450 });
+  assert.equal(r.ok, true);
+  assert.equal(r.value.verified, false);
+});
+
+test('validateStamp accepts source unavailable with no coordinates', () => {
+  const { validateStamp } = require('./utils/coords');
+  const r = validateStamp({ source: 'unavailable' });
+  assert.equal(r.ok, true);
+  assert.equal(r.value.lat, null);
+  assert.equal(r.value.verified, false);
+});
+
+test('validateStamp marks a manual position unverified', () => {
+  const { validateStamp } = require('./utils/coords');
+  assert.equal(validateStamp({ lat: 43.65, lng: -79.38, source: 'manual' }).value.verified, false);
+});
+
+test('validateStamp rejects an unknown source and a negative accuracy', () => {
+  const { validateStamp } = require('./utils/coords');
+  assert.equal(validateStamp({ lat: 43.65, lng: -79.38, source: 'wifi' }).ok, false);
+  assert.equal(validateStamp({ lat: 43.65, lng: -79.38, accuracy_m: -1 }).ok, false);
+});
+
+test('validateStamp rejects a device clock more than 24h from the server', () => {
+  const { validateStamp } = require('./utils/coords');
+  const now = new Date('2026-11-25T12:00:00Z');
+  const base = { lat: 43.65, lng: -79.38 };
+  assert.equal(
+    validateStamp({ ...base, device_captured_at: '2026-11-25T11:00:00Z' }, now).ok,
+    true
+  );
+  assert.equal(
+    validateStamp({ ...base, device_captured_at: '2026-11-27T12:00:00Z' }, now).ok,
+    false
+  );
+  assert.equal(
+    validateStamp({ ...base, device_captured_at: '2026-11-23T11:00:00Z' }, now).ok,
+    false
+  );
+  assert.equal(validateStamp({ ...base, device_captured_at: 'not-a-date' }, now).ok, false);
+  // Absent is fine — the server clock is then the only record.
+  assert.equal(validateStamp(base, now).value.device_captured_at, null);
+});
