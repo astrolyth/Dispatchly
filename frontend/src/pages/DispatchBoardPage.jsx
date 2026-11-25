@@ -1,10 +1,12 @@
 import { formatDistanceToNow } from 'date-fns';
 import { useState } from 'react';
 import { useFetcher, useLoaderData } from 'react-router-dom';
+import { RoleGate } from '../components/auth/RoleGate';
 import { PageHeader } from '../components/layout/Layout';
 import { PriorityBadge, SlaBadge } from '../components/ui/Badge';
 import { EmptyState } from '../components/ui/EmptyState';
 import { SlaBar } from '../components/ui/SlaBar';
+import { CAN_DISPATCH } from '../context/AuthContext';
 
 export async function dispatchBoardLoader() {
   const [boardRes, rosterRes] = await Promise.all([
@@ -139,9 +141,10 @@ function QueueRow({ row, technicians }) {
 }
 
 function TechnicianCard({ tech }) {
-  const seen = tech.last_seen_at
-    ? `${Number(tech.last_lat).toFixed(4)}, ${Number(tech.last_lng).toFixed(4)} · ${formatDistanceToNow(new Date(tech.last_seen_at), { addSuffix: true })}`
-    : 'No position recorded';
+  const seen =
+    tech.last_lat != null && tech.last_lng != null && tech.last_seen_at
+      ? `${Number(tech.last_lat).toFixed(4)}, ${Number(tech.last_lng).toFixed(4)} · ${formatDistanceToNow(new Date(tech.last_seen_at), { addSuffix: true })}`
+      : 'No position recorded';
   return (
     <div className="card p-4">
       <div className="flex items-center gap-2.5">
@@ -185,35 +188,40 @@ export default function DispatchBoardPage() {
   const { rows, technicians } = useLoaderData();
 
   return (
-    <div>
-      <PageHeader
-        title="Dispatch Board"
-        subtitle="On-site tickets and field technicians"
-        actions={<FlagForm />}
-      />
-      <div className="p-6 grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 space-y-3">
-          <h2 className="text-sm font-semibold text-gray-500 uppercase tracking-wider">Queue</h2>
-          {rows.length === 0 ? (
-            <EmptyState
-              title="Nothing to dispatch"
-              description="Flag a ticket as requiring an on-site visit to see it here."
-            />
-          ) : (
-            rows.map((r) => <QueueRow key={r.id} row={r} technicians={technicians} />)
-          )}
-        </div>
-        <div className="space-y-3">
-          <h2 className="text-sm font-semibold text-gray-500 uppercase tracking-wider">
-            Technicians
-          </h2>
-          {technicians.length === 0 ? (
-            <EmptyState title="No technicians" description="No field-capable users found." />
-          ) : (
-            technicians.map((t) => <TechnicianCard key={t.id} tech={t} />)
-          )}
+    <RoleGate
+      roles={CAN_DISPATCH}
+      fallback={<p className="p-6 text-sm text-gray-500">This page is for dispatchers.</p>}
+    >
+      <div>
+        <PageHeader
+          title="Dispatch Board"
+          subtitle="On-site tickets and field technicians"
+          actions={<FlagForm />}
+        />
+        <div className="p-6 grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 space-y-3">
+            <h2 className="text-sm font-semibold text-gray-500 uppercase tracking-wider">Queue</h2>
+            {rows.length === 0 ? (
+              <EmptyState
+                title="Nothing to dispatch"
+                description="Flag a ticket as requiring an on-site visit to see it here."
+              />
+            ) : (
+              rows.map((r) => <QueueRow key={r.id} row={r} technicians={technicians} />)
+            )}
+          </div>
+          <div className="space-y-3">
+            <h2 className="text-sm font-semibold text-gray-500 uppercase tracking-wider">
+              Technicians
+            </h2>
+            {technicians.length === 0 ? (
+              <EmptyState title="No technicians" description="No field-capable users found." />
+            ) : (
+              technicians.map((t) => <TechnicianCard key={t.id} tech={t} />)
+            )}
+          </div>
         </div>
       </div>
-    </div>
+    </RoleGate>
   );
 }

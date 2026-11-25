@@ -1,4 +1,4 @@
-import { useFetcher, useLoaderData } from 'react-router-dom';
+import { Link, useFetcher, useLoaderData } from 'react-router-dom';
 import { PageHeader } from '../components/layout/Layout';
 import { PriorityBadge, SlaBadge } from '../components/ui/Badge';
 import { SlaBar } from '../components/ui/SlaBar';
@@ -10,7 +10,7 @@ export async function fieldJobLoader({ params }) {
     fetch(`/api/tickets/${params.id}`, { credentials: 'include' }),
     fetch(`/api/tickets/${params.id}/dispatch`, { credentials: 'include' }),
   ]);
-  if (!ticketRes.ok) throw new Response('Job not found', { status: ticketRes.status });
+  if (!ticketRes.ok) return { error: 'Could not load this job' };
   return {
     ticket: await ticketRes.json(),
     dispatch: dispatchRes.ok ? await dispatchRes.json() : null,
@@ -75,15 +75,22 @@ function primaryAction(assignmentStatus, state) {
 const km = (v) => (v == null ? '—' : `${Number(v).toFixed(2)} km`);
 
 export default function FieldJobPage() {
-  const { ticket, dispatch } = useLoaderData();
+  const { ticket, dispatch, error: loadError } = useLoaderData();
   const fetcher = useFetcher();
+  if (loadError) {
+    return (
+      <div className="p-4 space-y-3">
+        <p className="text-sm text-red-600">{loadError}</p>
+        <Link to="/field" className="btn w-full min-h-[44px] flex items-center justify-center">
+          Back to My Jobs
+        </Link>
+      </div>
+    );
+  }
   const busy = fetcher.state !== 'idle';
   const action = primaryAction(ticket.assignment_status, dispatch?.state);
   const traveling = ['en_route', 'on_site'].includes(dispatch?.state);
-  const locationMissing =
-    traveling &&
-    (dispatch.distance_verified === false ||
-      dispatch.stamps?.some((s) => s.source === 'unavailable'));
+  const locationMissing = traveling && dispatch.distance_verified === false;
   const error = fetcher.data?.error;
 
   return (
