@@ -6,6 +6,7 @@ import CatalogPage, { catalogAction, catalogLoader } from './pages/CatalogPage';
 import ChangeDetailPage, { changeDetailAction, changeDetailLoader } from './pages/ChangeDetailPage';
 import ChangesPage, { changesAction, changesLoader } from './pages/ChangesPage';
 import DashboardPage, { dashboardLoader } from './pages/DashboardPage';
+import DispatchBoardPage, { dispatchBoardAction, dispatchBoardLoader } from './pages/DispatchBoardPage';
 import { KbArticlePage, kbArticleLoader } from './pages/KbArticlePage';
 import { KbPage, kbLoader } from './pages/KbPage';
 import LoginPage, { loginAction } from './pages/LoginPage';
@@ -133,6 +134,14 @@ const router = createBrowserRouter([
 
       // Agent status board
       { path: 'agent-status', element: <AgentStatusPage />, loader: agentStatusLoader },
+
+      // Dispatch board
+      {
+        path: 'dispatch',
+        element: <DispatchBoardPage />,
+        loader: dispatchBoardLoader,
+        action: dispatchBoardAction,
+      },
 
       // Skills management
       { path: 'skills', element: <SkillsPage />, loader: skillsLoader },

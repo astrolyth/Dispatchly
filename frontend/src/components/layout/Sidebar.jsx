@@ -1,5 +1,5 @@
 import { NavLink } from 'react-router-dom';
-import { REQUESTER_ROLES, useCurrentUser } from '../../context/AuthContext';
+import { CAN_DISPATCH, REQUESTER_ROLES, useCurrentUser } from '../../context/AuthContext';
 
 // Nav items visible to all authenticated users
 const CORE_NAV = [
@@ -64,6 +64,17 @@ const CORE_NAV = [
 
 // Staff-only nav items
 const STAFF_NAV = [
+  {
+    to: '/dispatch',
+    label: 'Dispatch',
+    dispatchOnly: true,
+    icon: (
+      <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8}
+          d="M17.657 16.657L13.414 20.9a2 2 0 01-2.828 0l-4.243-4.243a8 8 0 1111.314 0zM15 11a3 3 0 11-6 0 3 3 0 016 0z" />
+      </svg>
+    ),
+  },
   {
     to: '/agent-status',
     label: 'Agent Status',
@@ -242,7 +253,10 @@ export function Sidebar() {
 
         {/* Staff-only: quick new ticket + problem/change management */}
         {isStaff && <NavItem {...STAFF_NEW_TICKET} />}
-        {isStaff && STAFF_NAV.map((item) => <NavItem key={item.to} {...item} />)}
+        {isStaff &&
+          STAFF_NAV.filter((item) => !item.dispatchOnly || CAN_DISPATCH.includes(role)).map(
+            ({ dispatchOnly: _d, ...item }) => <NavItem key={item.to} {...item} />,
+          )}
 
         {/* Admin-only section */}
         {isAdmin && (
