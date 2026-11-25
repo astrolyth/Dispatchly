@@ -166,3 +166,84 @@ test('validateStamp rejects a device clock more than 24h from the server', () =>
   // Absent is fine — the server clock is then the only record.
   assert.equal(validateStamp(base, now).value.device_captured_at, null);
 });
+
+test('haversineKm matches a known distance', () => {
+  const { haversineKm } = require('./services/distance');
+  const toronto = { lat: 43.6532, lng: -79.3832 };
+  const ottawa = { lat: 45.4215, lng: -75.6972 };
+  // Great-circle Toronto -> Ottawa is ~352 km; allow 1%.
+  const km = haversineKm(toronto, ottawa);
+  assert.ok(Math.abs(km - 352) / 352 < 0.01, `expected ~352, got ${km}`);
+  // Symmetric.
+  assert.ok(Math.abs(km - haversineKm(ottawa, toronto)) < 1e-9);
+});
+
+test('haversineKm returns exactly 0 for the same point and never NaN', () => {
+  const { haversineKm } = require('./services/distance');
+  const p = { lat: 43.6532, lng: -79.3832 };
+  assert.equal(haversineKm(p, { ...p }), 0);
+  assert.equal(haversineKm({ lat: 0, lng: 0 }, { lat: 0, lng: 0 }), 0);
+});
+
+test('haversineKm handles the antimeridian as a short hop', () => {
+  const { haversineKm } = require('./services/distance');
+  const km = haversineKm({ lat: 0, lng: 179.95 }, { lat: 0, lng: -179.95 });
+  assert.ok(km < 20, `expected a short hop, got ${km}`);
+});
+
+test('haversineKm returns null when a point is missing or incomplete', () => {
+  const { haversineKm } = require('./services/distance');
+  const p = { lat: 43.65, lng: -79.38 };
+  assert.equal(haversineKm(p, null), null);
+  assert.equal(haversineKm(null, p), null);
+  assert.equal(haversineKm(p, { lat: null, lng: null }), null);
+});
+
+test('pickPreviousStamp ignores other technicians and the current ticket', () => {
+  const { pickPreviousStamp } = require('./services/distance');
+  const before = new Date('2026-11-25T12:00:00Z');
+  const rows = [
+    { ticket_id: 99, user_id: 7, captured_at: new Date('2026-11-25T11:50:00Z'), lat: 1, lng: 1 }, // other tech
+    { ticket_id: 42, user_id: 5, captured_at: new Date('2026-11-25T11:55:00Z'), lat: 2, lng: 2 }, // this ticket
+    { ticket_id: 41, user_id: 5, captured_at: new Date('2026-11-25T11:30:00Z'), lat: 3, lng: 3 }, // the answer
+    { ticket_id: 40, user_id: 5, captured_at: new Date('2026-11-25T09:00:00Z'), lat: 4, lng: 4 }, // older
+  ];
+  const got = pickPreviousStamp(rows, { userId: 5, ticketId: 42, before, lookbackHours: 16 });
+  assert.equal(got.ticket_id, 41);
+});
+
+test('pickPreviousStamp returns null outside the look-back window', () => {
+  const { pickPreviousStamp } = require('./services/distance');
+  const before = new Date('2026-11-25T09:00:00Z');
+  const rows = [
+    // Friday afternoon, 17 hours earlier — must not chain to Monday morning.
+    { ticket_id: 30, user_id: 5, captured_at: new Date('2026-11-24T16:00:00Z'), lat: 1, lng: 1 },
+  ];
+  assert.equal(
+    pickPreviousStamp(rows, { userId: 5, ticketId: 42, before, lookbackHours: 16 }),
+    null
+  );
+  assert.equal(pickPreviousStamp([], { userId: 5, ticketId: 42, before, lookbackHours: 16 }), null);
+});
+
+test('pickPreviousStamp ignores stamps at or after the reference time', () => {
+  const { pickPreviousStamp } = require('./services/distance');
+  const before = new Date('2026-11-25T12:00:00Z');
+  const rows = [
+    { ticket_id: 41, user_id: 5, captured_at: new Date('2026-11-25T12:30:00Z'), lat: 1, lng: 1 },
+  ];
+  assert.equal(
+    pickPreviousStamp(rows, { userId: 5, ticketId: 42, before, lookbackHours: 16 }),
+    null
+  );
+});
+
+test('roadDistanceKm reports the haversine method in phase 1', async () => {
+  const { roadDistanceKm } = require('./services/distance');
+  const r = await roadDistanceKm({ lat: 43.6532, lng: -79.3832 }, { lat: 45.4215, lng: -75.6972 });
+  assert.equal(r.method, 'haversine');
+  assert.ok(Math.abs(r.km - 352) / 352 < 0.01);
+  // A missing point yields a null distance rather than a rejection.
+  const none = await roadDistanceKm(null, { lat: 0, lng: 0 });
+  assert.equal(none.km, null);
+});
