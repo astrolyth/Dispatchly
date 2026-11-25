@@ -331,12 +331,14 @@ test('pickPreviousStamp coerces string ids from request params', () => {
   assert.equal(got.ticket_id, 41);
 });
 
-test('pickPreviousStamp skips a depart stamp in favour of an older arrive', () => {
+test('pickPreviousStamp yields null rather than reaching past a stop that was never recorded', () => {
   const { pickPreviousStamp } = require('./services/distance');
   const before = new Date('2026-11-25T12:00:00Z');
+  // Ticket 40 was completed (arrive 40). The technician then went en route to 41 and GPS was
+  // denied on arrival, so 41 has only a depart. Now they go en route to 42 from 41's site.
+  // Chaining to arrive 40 would price the trip as if 41 never happened — a plausible wrong
+  // number on an invoice. 41's real position is unknown, so chain_km must stay NULL.
   const rows = [
-    // Spec §5.1: the previous location is a close, else an arrive. A depart is where the
-    // technician left from — chaining to it re-bills that job's travel as this job's dead-head.
     {
       ticket_id: 41,
       user_id: 5,
@@ -346,7 +348,34 @@ test('pickPreviousStamp skips a depart stamp in favour of an older arrive', () =
       lng: 1,
     },
     {
-      ticket_id: 41,
+      ticket_id: 40,
+      user_id: 5,
+      kind: 'arrive',
+      captured_at: new Date('2026-11-25T11:30:00Z'),
+      lat: 2,
+      lng: 2,
+    },
+  ];
+  assert.equal(
+    pickPreviousStamp(rows, { userId: 5, ticketId: 42, before, lookbackHours: 16 }),
+    null
+  );
+});
+
+test("pickPreviousStamp uses the latest stamp when it is another ticket's arrive", () => {
+  const { pickPreviousStamp } = require('./services/distance');
+  const before = new Date('2026-11-25T12:00:00Z');
+  const rows = [
+    {
+      ticket_id: 40,
+      user_id: 5,
+      kind: 'depart',
+      captured_at: new Date('2026-11-25T11:00:00Z'),
+      lat: 1,
+      lng: 1,
+    },
+    {
+      ticket_id: 40,
       user_id: 5,
       kind: 'arrive',
       captured_at: new Date('2026-11-25T11:30:00Z'),
@@ -355,8 +384,35 @@ test('pickPreviousStamp skips a depart stamp in favour of an older arrive', () =
     },
   ];
   const got = pickPreviousStamp(rows, { userId: 5, ticketId: 42, before, lookbackHours: 16 });
-  assert.equal(got.kind, 'arrive');
+  assert.equal(got.ticket_id, 40);
   assert.equal(got.lat, 2);
+});
+
+test("pickPreviousStamp is not blocked by this ticket's own depart stamp", () => {
+  const { pickPreviousStamp } = require('./services/distance');
+  const before = new Date('2026-11-25T12:00:00Z');
+  // The depart on ticket 42 is the very stamp being priced; if it counted as "set off and never
+  // arrived" chain_km would be NULL on every single visit.
+  const rows = [
+    {
+      ticket_id: 42,
+      user_id: 5,
+      kind: 'depart',
+      captured_at: new Date('2026-11-25T11:59:00Z'),
+      lat: 9,
+      lng: 9,
+    },
+    {
+      ticket_id: 40,
+      user_id: 5,
+      kind: 'arrive',
+      captured_at: new Date('2026-11-25T11:30:00Z'),
+      lat: 2,
+      lng: 2,
+    },
+  ];
+  const got = pickPreviousStamp(rows, { userId: 5, ticketId: 42, before, lookbackHours: 16 });
+  assert.equal(got.ticket_id, 40);
 });
 
 test('pickPreviousStamp yields null when the only candidate stamp is a depart', () => {
@@ -380,7 +436,7 @@ test('pickPreviousStamp yields null when the only candidate stamp is a depart', 
   );
 });
 
-test('pickPreviousStamp prefers a more recent close over an arrive', () => {
+test('pickPreviousStamp takes the most recent stamp when a close follows an arrive', () => {
   const { pickPreviousStamp } = require('./services/distance');
   const before = new Date('2026-11-25T12:00:00Z');
   const rows = [

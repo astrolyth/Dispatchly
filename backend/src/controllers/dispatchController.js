@@ -6,12 +6,7 @@ const { findBestAgent } = require('../services/skillsRouter');
 const { withTransaction } = require('../db/tx');
 const { assertTransition, ticketStatusFor } = require('../services/dispatchState');
 const { validateStamp } = require('../utils/coords');
-const {
-  haversineKm,
-  pickPreviousStamp,
-  roadDistanceKm,
-  PREVIOUS_KINDS,
-} = require('../services/distance');
+const { haversineKm, pickPreviousStamp, roadDistanceKm } = require('../services/distance');
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -399,7 +394,8 @@ const transition = (action) => async (req, res, next) => {
         return { status: 403, body: { error: `Only the technician may perform ${action}` } };
       }
       // The dispatch row owns the visit's mileage: a takeover mid-visit would attribute A's leg to B.
-      if (dispatch.technician_user_id != null && Number(dispatch.technician_user_id) !== userId) {
+      // Before the first transition nothing is attributed yet, so a reassignment is free to proceed.
+      if (dispatch.en_route_at != null && Number(dispatch.technician_user_id) !== userId) {
         return {
           status: 409,
           body: { error: 'Another technician is already on this visit; re-dispatch it first' },
@@ -477,10 +473,11 @@ const transition = (action) => async (req, res, next) => {
 
       if (action === 'en_route' && mine) {
         const { rows: recent } = await client.query(
+          // No kind filter: pickPreviousStamp must see a `depart` that is more recent than the
+          // last arrive, because that unaccounted stop is what makes chain_km unknowable.
           `SELECT ticket_id, user_id, kind, lat, lng, captured_at FROM dispatch_stamps
-           WHERE user_id = $1 AND kind = ANY($2)
-             AND captured_at > NOW() - make_interval(hours => $3)`,
-          [userId, PREVIOUS_KINDS, DISPATCH_LOOKBACK_HOURS]
+           WHERE user_id = $1 AND captured_at > NOW() - make_interval(hours => $2)`,
+          [userId, DISPATCH_LOOKBACK_HOURS]
         );
         const prev = pickPreviousStamp(recent, {
           userId,
@@ -501,7 +498,7 @@ const transition = (action) => async (req, res, next) => {
       } = await client.query(
         `UPDATE ticket_dispatch SET
            state = $1, ${tsCol} = NOW(),
-           technician_user_id = COALESCE(technician_user_id, $10),
+           technician_user_id = $10,
            travel_km = COALESCE($2, travel_km),
            travel_minutes = COALESCE($3, travel_minutes),
            distance_method = COALESCE($4, distance_method),

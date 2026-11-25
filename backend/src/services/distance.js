@@ -19,6 +19,9 @@ function haversineKm(a, b) {
 const PREVIOUS_KINDS = ['arrive', 'close'];
 
 // Latest stamp by this technician on another ticket, strictly before `before`, inside the window.
+// Only that single most recent stamp may be used: if it is a `depart`, the technician set off and
+// never recorded arriving, so their real position is unknown. Reaching further back would price the
+// journey as if that stop never happened, so chain_km stays NULL — "no claim made".
 function pickPreviousStamp(
   rows,
   { userId, ticketId, before, lookbackHours = DISPATCH_LOOKBACK_HOURS }
@@ -32,13 +35,12 @@ function pickPreviousStamp(
   let bestAt = -Infinity;
   for (const r of rows) {
     if (Number(r.user_id) !== uid || Number(r.ticket_id) === tid) continue;
-    if (!PREVIOUS_KINDS.includes(r.kind)) continue;
     const at = new Date(r.captured_at).getTime();
     if (at >= end || at < start || at <= bestAt) continue;
     best = r;
     bestAt = at;
   }
-  return best;
+  return best && PREVIOUS_KINDS.includes(best.kind) ? best : null;
 }
 
 async function roadDistanceKm(a, b) {
