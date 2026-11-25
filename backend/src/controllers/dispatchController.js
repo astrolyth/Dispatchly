@@ -382,13 +382,20 @@ const transition = (action) => async (req, res, next) => {
       if (!stamp.ok) throw httpError(400, stamp.error);
       const pos = stamp.value;
 
+      // Actor check precedes the idempotency short-circuit: a retry must not be a way past authorisation.
+      if (ticket.assigned_to_user_id !== userId) {
+        return {
+          status: 403,
+          body: { error: `Only the technician may perform ${action}`, state: dispatch.state },
+        };
+      }
       // Retry of a request that already worked: must precede assertTransition (which would 409 it)
       if (dispatch.state === toState) return { status: 200, body: dispatch };
 
       try {
         assertTransition(dispatch.state, action, {
           assignmentStatus: ticket.assignment_status,
-          isAssignedTechnician: ticket.assigned_to_user_id === req.user.userId,
+          isAssignedTechnician: true,
           isDispatcher: false,
         });
       } catch (err) {
@@ -428,6 +435,7 @@ const transition = (action) => async (req, res, next) => {
       let straightKm = null;
       let prevTicketId = null;
       let chainKm = null;
+      let chainMethod = null;
 
       if (action === 'on_site' && mine) {
         const {
@@ -462,6 +470,7 @@ const transition = (action) => async (req, res, next) => {
         if (prev) {
           prevTicketId = Number(prev.ticket_id);
           chainKm = haversineKm(prev, mine);
+          chainMethod = 'haversine';
         }
       }
 
@@ -485,7 +494,7 @@ const transition = (action) => async (req, res, next) => {
           toState,
           travelKm,
           travelMinutes,
-          method,
+          method ?? chainMethod,
           straightKm,
           prevTicketId,
           chainKm,
@@ -511,7 +520,7 @@ const transition = (action) => async (req, res, next) => {
     // After commit, so a rolled-back transition never notifies
     if (result.notify) {
       const label = action === 'en_route' ? 'is en route to' : 'has arrived at';
-      const who = [...new Set(result.notify.filter((id) => id && id !== req.user.userId))];
+      const who = [...new Set(result.notify.filter((id) => id && id !== userId))];
       await notifyMany(
         who,
         ticketId,
