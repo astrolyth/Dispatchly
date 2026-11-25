@@ -1,5 +1,5 @@
 const pool = require('../db/pool');
-const { CAN_FIELD_WORK } = require('../config/constants');
+const { CAN_FIELD_WORK, REQUESTER_ROLES } = require('../config/constants');
 const { enrich } = require('../utils/sla');
 const { notify } = require('../services/notifier');
 const { findBestAgent } = require('../services/skillsRouter');
@@ -23,8 +23,11 @@ const getBoard = async (req, res, next) => {
       values.push(state);
       conditions.push(`d.state = $${values.length}`);
     }
-    if (technician_id) {
-      values.push(technician_id);
+    if (technician_id !== undefined) {
+      if (!/^\d+$/.test(technician_id)) {
+        return res.status(400).json({ error: 'technician_id must be an integer' });
+      }
+      values.push(Number(technician_id));
       conditions.push(`d.technician_user_id = $${values.length}`);
     }
     if (priority) {
@@ -125,6 +128,9 @@ const createDispatch = async (req, res, next) => {
     const { technician_user_id, scheduled_for } = req.body;
     const techId = technician_user_id == null ? null : Number(technician_user_id);
 
+    if (techId !== null && !Number.isInteger(techId)) {
+      return res.status(400).json({ error: 'technician_user_id must be an integer' });
+    }
     if (scheduled_for != null && Number.isNaN(Date.parse(scheduled_for))) {
       return res.status(400).json({ error: 'scheduled_for must be a valid date' });
     }
@@ -153,6 +159,11 @@ const createDispatch = async (req, res, next) => {
       if (existing && !['scheduled', 'cancelled'].includes(existing.state)) {
         throw httpError(409, `Ticket is already dispatched (${existing.state})`);
       }
+      // Revive is a clean slate: a cancelled visit never produces a mileage claim, so its stamps go
+      // (deliberate, narrow exception to append-only stamps; never delete stamps anywhere else).
+      // Stale stamps would make Task 6's ON CONFLICT DO NOTHING drop the new depart stamp.
+      if (existing)
+        await client.query('DELETE FROM dispatch_stamps WHERE ticket_id = $1', [ticketId]);
       // A cancelled dispatch has no technician; a scheduled one keeps its own unless replaced
       const keepTech = existing?.state === 'scheduled' ? existing.technician_user_id : null;
 
@@ -172,6 +183,13 @@ const createDispatch = async (req, res, next) => {
                technician_user_id = EXCLUDED.technician_user_id,
                dispatched_by_user_id = EXCLUDED.dispatched_by_user_id,
                state = 'scheduled',
+               dispatched_at = NOW(),
+               en_route_at = NULL, on_site_at = NULL, work_complete_at = NULL, closed_at = NULL,
+               travel_km = NULL, travel_minutes = NULL, prev_ticket_id = NULL, chain_km = NULL,
+               straight_km = NULL, distance_method = NULL, distance_verified = TRUE,
+               work_performed = NULL, root_cause = NULL, recommendations = NULL,
+               follow_up_required = FALSE, follow_up_notes = NULL, customer_name = NULL,
+               customer_signed_at = NULL, closeout_by_user_id = NULL,
                updated_at = NOW()
          RETURNING *`,
         [ticketId, req.user.userId, scheduled_for ?? null, techId ?? keepTech]
@@ -220,18 +238,19 @@ const cancelDispatch = async (req, res, next) => {
       ]);
       if (!current) throw httpError(404, 'Dispatch not found');
 
-      const next = assertTransition(current.state, 'cancel', { isDispatcher: true });
+      const toState = assertTransition(current.state, 'cancel', { isDispatcher: true });
       const {
         rows: [d],
       } = await client.query(
         `UPDATE ticket_dispatch SET state = $1, updated_at = NOW() WHERE ticket_id = $2 RETURNING *`,
-        [next, ticketId]
+        [toState, ticketId]
       );
+      // Only clear the assignment if this dispatch owns it
       await client.query(
         `UPDATE tickets
            SET assigned_to_user_id = NULL, assignment_status = 'unassigned', updated_at = NOW()
-         WHERE id = $1`,
-        [ticketId]
+         WHERE id = $1 AND assigned_to_user_id = $2`,
+        [ticketId, current.technician_user_id]
       );
       return { dispatch: d, technicianId: current.technician_user_id };
     });
@@ -258,8 +277,29 @@ const getDispatch = async (req, res, next) => {
   try {
     const {
       rows: [dispatch],
-    } = await pool.query('SELECT * FROM ticket_dispatch WHERE ticket_id = $1', [req.params.id]);
+    } = await pool.query(
+      `SELECT d.*, tu.name AS technician_name
+       FROM ticket_dispatch d LEFT JOIN users tu ON tu.id = d.technician_user_id
+       WHERE d.ticket_id = $1`,
+      [req.params.id]
+    );
     if (!dispatch) return res.status(404).json({ error: 'Dispatch not found' });
+
+    // Requesters get status only: no GPS trail, distances or closeout details
+    if (REQUESTER_ROLES.includes(req.user.role)) {
+      const { state, scheduled_for, dispatched_at, en_route_at, on_site_at } = dispatch;
+      const { work_complete_at, closed_at, technician_name } = dispatch;
+      return res.json({
+        state,
+        scheduled_for,
+        dispatched_at,
+        en_route_at,
+        on_site_at,
+        work_complete_at,
+        closed_at,
+        technician_name,
+      });
+    }
 
     const { rows: stamps } = await pool.query(
       `SELECT kind, lat, lng, accuracy_m, source, captured_at
