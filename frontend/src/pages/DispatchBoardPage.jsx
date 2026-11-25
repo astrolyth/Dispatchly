@@ -75,7 +75,9 @@ function QueueRow({ row, technicians }) {
   const [suggested, setSuggested] = useState(null);
   const [techId, setTechId] = useState('');
   const busy = fetcher.state !== 'idle';
-  const inField = ['en_route', 'on_site', 'work_complete'].includes(row.dispatch_state);
+  // 'closed' included: createDispatch 409s on it, so offering Assign is a trap. 'cancelled' is
+  // deliberately left assignable — that is the revive path.
+  const inField = ['en_route', 'on_site', 'work_complete', 'closed'].includes(row.dispatch_state);
   const error = fetcher.data?.error;
 
   const suggest = async () => {

@@ -4,7 +4,13 @@ import { Link, useFetcher, useLoaderData } from 'react-router-dom';
 import { PageHeader } from '../components/layout/Layout';
 import { PriorityBadge, SlaBadge, StatusBadge, TypeBadge } from '../components/ui/Badge';
 import { SlaBar } from '../components/ui/SlaBar';
-import { CAN_ESCALATE, CAN_RESOLVE, REQUESTER_ROLES, useCurrentUser } from '../context/AuthContext';
+import {
+  CAN_DISPATCH,
+  CAN_ESCALATE,
+  CAN_RESOLVE,
+  REQUESTER_ROLES,
+  useCurrentUser,
+} from '../context/AuthContext';
 
 // ─── Loader ──────────────────────────────────────────────────────────────────
 
@@ -1006,8 +1012,8 @@ export function TicketDetailPage() {
           {/* Assignment panel (admin/manager) */}
           {canAssign && <AssignmentPanel ticket={ticket} staff={staff} />}
 
-          {/* Site visit toggle (admin/manager, matching who may PATCH it) + read-only dispatch panel */}
-          {canAssign && <SiteVisitToggle ticket={ticket} />}
+          {/* Site visit toggle (dispatchers, matching who may PATCH it) + read-only dispatch panel */}
+          {CAN_DISPATCH.includes(role) && <SiteVisitToggle ticket={ticket} />}
           <DispatchPanel dispatch={dispatch} isStaff={isStaff} />
 
           {/* SLA card */}

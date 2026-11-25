@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { Link, useFetcher, useLoaderData } from 'react-router-dom';
 import { PageHeader } from '../components/layout/Layout';
 import { PriorityBadge, SlaBadge } from '../components/ui/Badge';
@@ -6,15 +7,21 @@ import { currentPosition } from '../utils/geo';
 import { DISPATCH_LABEL } from './FieldJobsPage';
 
 export async function fieldJobLoader({ params }) {
-  const [ticketRes, dispatchRes] = await Promise.all([
-    fetch(`/api/tickets/${params.id}`, { credentials: 'include' }),
-    fetch(`/api/tickets/${params.id}/dispatch`, { credentials: 'include' }),
-  ]);
-  if (!ticketRes.ok) return { error: 'Could not load this job' };
-  return {
-    ticket: await ticketRes.json(),
-    dispatch: dispatchRes.ok ? await dispatchRes.json() : null,
-  };
+  // No signal in a basement is the normal case here: an unhandled rejection would show the
+  // technician React Router's error screen with no way back, so every failure becomes { error }.
+  try {
+    const [ticketRes, dispatchRes] = await Promise.all([
+      fetch(`/api/tickets/${params.id}`, { credentials: 'include' }),
+      fetch(`/api/tickets/${params.id}/dispatch`, { credentials: 'include' }),
+    ]);
+    if (!ticketRes.ok) return { error: 'Could not load this job' };
+    return {
+      ticket: await ticketRes.json(),
+      dispatch: dispatchRes.ok ? await dispatchRes.json().catch(() => null) : null,
+    };
+  } catch {
+    return { error: 'Could not load this job — check your signal and try again' };
+  }
 }
 
 export async function fieldJobAction({ request, params }) {
@@ -77,6 +84,14 @@ const km = (v) => (v == null ? '—' : `${Number(v).toFixed(2)} km`);
 export default function FieldJobPage() {
   const { ticket, dispatch, error: loadError } = useLoaderData();
   const fetcher = useFetcher();
+  const noteForm = useRef(null);
+  const timeForm = useRef(null);
+  // A note left in the box after it posted invites posting it twice.
+  useEffect(() => {
+    if (fetcher.state !== 'idle' || !fetcher.data?.ok) return;
+    if (fetcher.data.intent === 'add_note') noteForm.current?.reset();
+    if (fetcher.data.intent === 'log_time') timeForm.current?.reset();
+  }, [fetcher.state, fetcher.data]);
   if (loadError) {
     return (
       <div className="p-4 space-y-3">
@@ -160,7 +175,7 @@ export default function FieldJobPage() {
           </div>
         )}
 
-        <fetcher.Form method="post" className="card p-4 space-y-2">
+        <fetcher.Form ref={noteForm} method="post" className="card p-4 space-y-2">
           <input type="hidden" name="_intent" value="add_note" />
           <h3 className="text-sm font-semibold text-gray-700">Notes</h3>
           {(ticket.comments ?? []).map((c) => (
@@ -180,7 +195,7 @@ export default function FieldJobPage() {
           </button>
         </fetcher.Form>
 
-        <fetcher.Form method="post" className="card p-4 space-y-2">
+        <fetcher.Form ref={timeForm} method="post" className="card p-4 space-y-2">
           <input type="hidden" name="_intent" value="log_time" />
           <h3 className="text-sm font-semibold text-gray-700">Log time</h3>
           <input

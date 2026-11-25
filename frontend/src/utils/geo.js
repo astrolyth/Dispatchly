@@ -1,9 +1,8 @@
 // Resolves to a transition body { lat, lng, accuracy_m, source, device_captured_at }. Never rejects:
 // a permission prompt must not block a technician from working.
 // The API's own timeout only starts after the prompt is answered, so a wall-clock ceiling backs it.
-export const GEO_CEILING_MS = 25000;
-
-export function currentPosition({ timeoutMs = 10000, ceilingMs = GEO_CEILING_MS } = {}) {
+// Derived from timeoutMs so the one retry always fits, whatever timeout the caller passes.
+export function currentPosition({ timeoutMs = 10000, ceilingMs = 2 * timeoutMs + 5000 } = {}) {
   const unavailable = () => ({
     source: 'unavailable',
     device_captured_at: new Date().toISOString(),
