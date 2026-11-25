@@ -34,6 +34,7 @@ const PRIORITY_SELECTED_STYLE = {
 export async function newTicketAction({ request }) {
   const formData = await request.formData();
   const body = Object.fromEntries(formData);
+  body.requires_onsite = formData.has('requires_onsite');
 
   const res = await fetch('/api/tickets', {
     method: 'POST',
@@ -241,6 +242,13 @@ export function NewTicketPage() {
               </Field>
             </div>
           </div>
+
+          {!isRequester && (
+            <label className="flex items-center gap-2 text-sm text-gray-700">
+              <input type="checkbox" name="requires_onsite" className="w-4 h-4 accent-blue-600" />
+              Requires a site visit
+            </label>
+          )}
 
           {actionData?.error && (
             <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-700">

@@ -42,12 +42,15 @@ async function notifyUsers(userIds, ticketId, type, message) {
 async function spawnTicketSlas(ticketId, priority, category) {
   try {
     // Find all active SLA definitions that match this ticket's priority/category
-    const { rows: defs } = await pool.query(`
+    const { rows: defs } = await pool.query(
+      `
       SELECT id FROM sla_definitions
       WHERE is_active = TRUE
         AND (priority_filter IS NULL OR $1 = ANY(priority_filter))
         AND (category_filter IS NULL OR $2 = ANY(category_filter))
-    `, [priority, category]);
+    `,
+      [priority, category]
+    );
 
     if (!defs.length) return;
 
@@ -257,6 +260,9 @@ const createTicket = async (req, res, next) => {
       title,
       description,
     } = req.body;
+    // Staff only; requesters cannot flag a site visit
+    const requires_onsite =
+      !isRequester && [true, 'true', 'on', '1', 1].includes(req.body.requires_onsite);
 
     // Requester roles cannot set priority — fixed to P3
     const priority = isRequester ? 'P3' : (req.body.priority ?? 'P3');
@@ -272,8 +278,8 @@ const createTicket = async (req, res, next) => {
       `INSERT INTO tickets
          (requester_name, requester_email, department, location,
           type, priority, category, title, description, sla_minutes,
-          created_by_user_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+          created_by_user_id, requires_onsite)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
        RETURNING *`,
       [
         requester_name,
@@ -287,6 +293,7 @@ const createTicket = async (req, res, next) => {
         description,
         sla_minutes,
         userId,
+        requires_onsite,
       ]
     );
 
@@ -308,7 +315,9 @@ const createTicket = async (req, res, next) => {
 
           // Page the on-call user
           await notifyUser(
-            oncallUser.id, ticket.id, 'sla_breached',
+            oncallUser.id,
+            ticket.id,
+            'sla_breached',
             `🚨 P1 AUTO-ASSIGNED: "${shortTitle}" — you are on call. Please respond immediately.`
           );
 
@@ -318,8 +327,12 @@ const createTicket = async (req, res, next) => {
           );
           await Promise.all(
             managers.map((m) =>
-              notifyUser(m.id, ticket.id, 'ticket_assigned',
-                `P1 ticket auto-assigned to ${oncallUser.name}: "${shortTitle}"`)
+              notifyUser(
+                m.id,
+                ticket.id,
+                'ticket_assigned',
+                `P1 ticket auto-assigned to ${oncallUser.name}: "${shortTitle}"`
+              )
             )
           );
         }
@@ -334,11 +347,7 @@ const createTicket = async (req, res, next) => {
         `SELECT id FROM users WHERE role IN ('admin','manager') AND is_active = TRUE`
       );
       const msg = `New ticket from ${requester_name}: "${shortTitle}"`;
-      await Promise.all(
-        staff.map((s) =>
-          notifyUser(s.id, ticket.id, 'new_ticket', msg)
-        )
-      );
+      await Promise.all(staff.map((s) => notifyUser(s.id, ticket.id, 'new_ticket', msg)));
     }
 
     // Spawn SLA definition instances for this ticket (non-blocking)
@@ -346,12 +355,18 @@ const createTicket = async (req, res, next) => {
 
     // Skills-based auto-assignment (non-blocking, only if ticket is unassigned)
     if (!ticket.assigned_to_user_id) {
-      autoAssign(ticket).then((agent) => {
-        if (agent) {
-          notify(ticket.created_by_user_id, ticket.id, 'ticket_assigned',
-            `Ticket #${ticket.id} was auto-assigned to ${agent.name} based on skills and availability.`);
-        }
-      }).catch(() => {});
+      autoAssign(ticket)
+        .then((agent) => {
+          if (agent) {
+            notify(
+              ticket.created_by_user_id,
+              ticket.id,
+              'ticket_assigned',
+              `Ticket #${ticket.id} was auto-assigned to ${agent.name} based on skills and availability.`
+            );
+          }
+        })
+        .catch(() => {});
     }
 
     res.status(201).json(enrich(ticket));
@@ -378,7 +393,11 @@ const updateTicket = async (req, res, next) => {
       'kb_article_id',
     ];
     // Only admin/manager can reassign tickets
-    if (['admin', 'manager'].includes(role)) ALLOWED.push('assigned_to_user_id');
+    if (['admin', 'manager'].includes(role)) ALLOWED.push('assigned_to_user_id', 'requires_onsite');
+    // Form posts can send the string "false", which is truthy: coerce explicitly
+    if (req.body.requires_onsite !== undefined) {
+      req.body.requires_onsite = [true, 'true', 'on', '1', 1].includes(req.body.requires_onsite);
+    }
 
     const sets = [];
     const values = [];
@@ -429,10 +448,10 @@ const updateTicket = async (req, res, next) => {
       req.body.assigned_to_user_id !== oldTicket.assigned_to_user_id
     ) {
       const newStatus = req.body.assigned_to_user_id ? 'pending_acceptance' : 'unassigned';
-      await pool.query(
-        'UPDATE tickets SET assignment_status = $1 WHERE id = $2',
-        [newStatus, req.params.id]
-      );
+      await pool.query('UPDATE tickets SET assignment_status = $1 WHERE id = $2', [
+        newStatus,
+        req.params.id,
+      ]);
       // Update local copy so notification logic below sees correct state
       ticket.assignment_status = newStatus;
     }
@@ -471,11 +490,13 @@ const updateTicket = async (req, res, next) => {
 
     // Mark all active ticket_slas as 'met' when ticket is resolved/closed
     if (['Resolved', 'Closed'].includes(req.body.status)) {
-      pool.query(
-        `UPDATE ticket_slas SET status = 'met', met_at = NOW()
+      pool
+        .query(
+          `UPDATE ticket_slas SET status = 'met', met_at = NOW()
          WHERE ticket_id = $1 AND status = 'active'`,
-        [ticket.id]
-      ).catch(() => {});
+          [ticket.id]
+        )
+        .catch(() => {});
       // Transition assigned agent from busy → available/on_duty
       if (ticket.assigned_to_user_id) {
         onTicketResolved(ticket.assigned_to_user_id).catch(() => {});
@@ -718,7 +739,9 @@ const acceptAssignment = async (req, res, next) => {
     await Promise.all(
       managers.map((m) =>
         notifyUser(
-          m.id, ticket.id, 'ticket_assigned',
+          m.id,
+          ticket.id,
+          'ticket_assigned',
           `${actorName} accepted assignment of ticket "${shortTitle}"`
         )
       )
@@ -765,9 +788,7 @@ const declineAssignment = async (req, res, next) => {
     const { rows: managers } = await pool.query(
       `SELECT id FROM users WHERE role IN ('admin','manager') AND is_active = TRUE`
     );
-    await Promise.all(
-      managers.map((m) => notifyUser(m.id, ticket.id, 'ticket_assigned', msg))
-    );
+    await Promise.all(managers.map((m) => notifyUser(m.id, ticket.id, 'ticket_assigned', msg)));
 
     res.json({ ok: true });
   } catch (err) {

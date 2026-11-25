@@ -395,7 +395,7 @@ const transition = (action) => async (req, res, next) => {
       try {
         assertTransition(dispatch.state, action, {
           assignmentStatus: ticket.assignment_status,
-          isAssignedTechnician: true,
+          isAssignedTechnician: ticket.assigned_to_user_id === userId,
           isDispatcher: false,
         });
       } catch (err) {
