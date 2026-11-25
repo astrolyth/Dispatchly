@@ -48,6 +48,28 @@ const CAN_MANAGE_KB = ['admin', 'manager', 'specialist'];
 // Roles that can convert a ticket to a KB article
 const CAN_CONVERT_KB = ['admin', 'manager', 'agent', 'specialist'];
 
+// Dispatch lifecycle states (ticket_dispatch.state)
+const DISPATCH_STATES = [
+  'scheduled',
+  'en_route',
+  'on_site',
+  'work_complete',
+  'closed',
+  'cancelled',
+];
+
+// Roles that can dispatch a technician to a ticket
+const CAN_DISPATCH = ['admin', 'manager', 'agent'];
+
+// Roles that can perform field work (depart / arrive / close-out)
+const CAN_FIELD_WORK = ['technician', 'agent', 'specialist'];
+
+// How far back (hours) to look for a technician's previous stop when chaining travel
+const DISPATCH_LOOKBACK_HOURS = 16;
+
+// GPS stamps with worse accuracy (metres) than this are flagged unverified
+const GPS_ACCURACY_LIMIT_M = 200;
+
 module.exports = {
   SLA_MINUTES,
   ESCALATION_TEAMS,
@@ -62,4 +84,9 @@ module.exports = {
   CAN_RESOLVE,
   CAN_MANAGE_KB,
   CAN_CONVERT_KB,
+  DISPATCH_STATES,
+  CAN_DISPATCH,
+  CAN_FIELD_WORK,
+  DISPATCH_LOOKBACK_HOURS,
+  GPS_ACCURACY_LIMIT_M,
 };
