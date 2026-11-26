@@ -645,7 +645,7 @@ test('validateCloseout coerces and bounds part quantities', () => {
   assert.equal(ok.ok, true);
   assert.strictEqual(ok.value.parts[0].quantity, 2);
   assert.equal(ok.value.parts[0].unit, 'ea');
-  for (const q of [0, -1, 'abc', null, undefined, '', 1e8]) {
+  for (const q of [0, -1, 'abc', null, undefined, '', 1e8, 0.004, true, [], {}]) {
     assert.equal(
       validateCloseout({ ...base, parts: [{ part_name: 'PSU', quantity: q }] }).ok,
       false,
@@ -655,11 +655,21 @@ test('validateCloseout coerces and bounds part quantities', () => {
   assert.equal(validateCloseout({ ...base, parts: [{ quantity: 1 }] }).ok, false); // no name
   assert.equal(validateCloseout({ ...base, parts: 'not-an-array' }).ok, false);
   assert.equal(validateCloseout({ ...base, parts: [] }).ok, true); // parts are optional
+  for (const q of [99999999.99, 0.01]) {
+    assert.equal(validateCloseout({ ...base, parts: [{ part_name: 'P', quantity: q }] }).ok, true);
+  }
+  const many = Array.from({ length: 51 }, () => ({ part_name: 'P', quantity: 1 }));
+  assert.equal(validateCloseout({ ...base, parts: many }).ok, false);
+  assert.equal(validateCloseout({ ...base, work_performed: 'x'.repeat(5001) }).ok, false);
 });
 
 test('decodeSignature accepts only a PNG data URL within the size cap', () => {
   const { decodeSignature } = require('./utils/closeout');
-  const png = `data:image/png;base64,${Buffer.from('fake-png-bytes').toString('base64')}`;
+  const pngBytes = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.from('fake'),
+  ]);
+  const png = `data:image/png;base64,${pngBytes.toString('base64')}`;
   const good = decodeSignature(png);
   assert.equal(good.ok, true);
   assert.equal(good.mime, 'image/png');
@@ -670,13 +680,14 @@ test('decodeSignature accepts only a PNG data URL within the size cap', () => {
     'not-a-data-url',
     'data:image/png;base64,!!!not-base64!!!',
     'data:image/png;base64,QUJD*REVG', // Buffer.from would silently truncate this
+    `data:image/png;base64,${Buffer.from('not a png at all').toString('base64')}`, // no PNG magic
     '',
     null,
   ]) {
     assert.equal(decodeSignature(bad).ok, false, `${bad} must be rejected`);
   }
   // Over the 1 MB decoded cap.
-  const huge = `data:image/png;base64,${Buffer.alloc(1048577).toString('base64')}`;
+  const huge = `data:image/png;base64,${Buffer.concat([pngBytes, Buffer.alloc(1048577)]).toString('base64')}`;
   assert.equal(decodeSignature(huge).ok, false);
 });
 

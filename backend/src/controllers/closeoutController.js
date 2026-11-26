@@ -44,7 +44,7 @@ const submitCloseout = async (req, res, next) => {
       const {
         rows: [ticket],
       } = await client.query(
-        `SELECT assigned_to_user_id, assignment_status, created_by_user_id
+        `SELECT assigned_to_user_id, assignment_status, created_by_user_id, status, resolution_notes
          FROM tickets WHERE id = $1 FOR UPDATE`,
         [ticketId]
       );
@@ -59,18 +59,27 @@ const submitCloseout = async (req, res, next) => {
         if (!sig.ok) throw httpError(400, sig.error);
       }
 
-      // Actor check precedes the idempotency short-circuit: a retry must not be a way past authorisation.
+      // Actor check comes before any state comparison: a retry must not be a way past authorisation.
       if (ticket.assigned_to_user_id !== userId) {
         throw httpError(403, 'Only the assigned technician may submit the closeout');
       }
-      // Retry of a request that already worked: must precede assertTransition (which would 409 it)
-      if (dispatch.state === 'work_complete') return { body: dispatch };
-
-      assertTransition(dispatch.state, 'work_complete', {
-        assignmentStatus: ticket.assignment_status,
-        isAssignedTechnician: true,
-        isDispatcher: false,
-      });
+      // A mid-visit reassignment must not let B sign off A's work.
+      if (dispatch.en_route_at != null && Number(dispatch.technician_user_id) !== userId) {
+        throw httpError(409, 'Another technician is on this visit; re-dispatch it first');
+      }
+      // A closeout stays editable until the call is closed: re-submitting rewrites it without a
+      // transition, so a network retry is harmless and a correction actually lands.
+      const isEdit = dispatch.state === 'work_complete';
+      if (!isEdit) {
+        if (['Resolved', 'Closed'].includes(ticket.status)) {
+          throw httpError(409, `Ticket is ${ticket.status}`);
+        }
+        assertTransition(dispatch.state, 'work_complete', {
+          assignmentStatus: ticket.assignment_status,
+          isAssignedTechnician: true,
+          isDispatcher: false,
+        });
+      }
 
       await client.query('DELETE FROM dispatch_parts WHERE ticket_id = $1', [ticketId]);
       for (const p of c.parts) {
@@ -102,7 +111,7 @@ const submitCloseout = async (req, res, next) => {
         rows: [updated],
       } = await client.query(
         `UPDATE ticket_dispatch SET
-           state = 'work_complete', work_complete_at = NOW(),
+           state = 'work_complete', work_complete_at = COALESCE(work_complete_at, NOW()),
            work_performed = $1, root_cause = $2, recommendations = $3,
            follow_up_required = $4, follow_up_notes = $5, customer_name = $6,
            closeout_by_user_id = $7,
@@ -121,15 +130,28 @@ const submitCloseout = async (req, res, next) => {
           ticketId,
         ]
       );
+      // Append to existing notes rather than replace them; on an edit, swap out our own earlier entry.
+      let base = ticket.resolution_notes ?? '';
+      if (isEdit && dispatch.work_performed && base.endsWith(dispatch.work_performed)) {
+        base = base.slice(0, -dispatch.work_performed.length).trimEnd();
+      }
+      const notes = base ? `${base}\n\n${c.work_performed}` : c.work_performed;
       await client.query(
-        `UPDATE tickets SET status = $1, resolved_at = NOW(), resolution_notes = $2, updated_at = NOW()
-         WHERE id = $3`,
-        [ticketStatusFor('work_complete'), c.work_performed, ticketId]
+        `UPDATE tickets SET status = $1, resolved_at = COALESCE(resolved_at, NOW()),
+           resolution_notes = $2, updated_at = NOW() WHERE id = $3`,
+        [ticketStatusFor('work_complete'), notes, ticketId]
       );
+      if (!isEdit) {
+        await client.query(
+          `UPDATE ticket_slas SET status = 'met', met_at = NOW()
+           WHERE ticket_id = $1 AND status = 'active'`,
+          [ticketId]
+        );
+      }
       return {
         body: updated,
         staleKeys,
-        notify: [dispatch.dispatched_by_user_id, ticket.created_by_user_id],
+        notify: isEdit ? null : [dispatch.dispatched_by_user_id, ticket.created_by_user_id],
       };
     }).catch(async (err) => {
       // Rolled back: the file written for this attempt has no row, so remove it.
@@ -141,12 +163,12 @@ const submitCloseout = async (req, res, next) => {
     if (result.notify) {
       onTicketResolved(userId).catch(() => {});
       const who = [...new Set(result.notify.filter((id) => id && id !== userId))];
-      await notifyMany(
+      notifyMany(
         who,
         ticketId,
         'dispatch_work_complete',
         `Work is complete on ticket #${ticketId}`
-      );
+      ).catch((err) => console.error('closeout notify failed', err.message));
     }
     for (const key of result.staleKeys ?? []) await removeKey(key).catch(() => {});
 

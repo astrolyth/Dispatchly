@@ -6,17 +6,31 @@ const text = (v) => (typeof v === 'string' ? v.trim() : '');
 const optText = (v) => text(v) || null;
 
 const MAX_QTY = 99999999.99; // NUMERIC(10,2)
+const MIN_QTY = 0.01; // smaller rounds to 0.00 and trips CHECK (quantity > 0)
+const MAX_PARTS = 50;
+const MAX_TEXT = 5000;
+const MAX_SHORT = 200;
+const tooLong = (v, max) => typeof v === 'string' && v.trim().length > max;
 
 function validateParts(parts) {
   if (!present(parts)) return { ok: true, value: [] };
   if (!Array.isArray(parts)) return { ok: false, error: 'parts must be an array' };
+  if (parts.length > MAX_PARTS) return { ok: false, error: `at most ${MAX_PARTS} parts` };
   const out = [];
   for (const [i, p] of parts.entries()) {
     const name = text(p?.part_name);
     if (!name) return { ok: false, error: `parts[${i}].part_name is required` };
-    const qty = present(p.quantity) ? Number(p.quantity) : Number.NaN;
-    if (!Number.isFinite(qty) || qty <= 0 || qty > MAX_QTY) {
-      return { ok: false, error: `parts[${i}].quantity must be a positive number` };
+    if ([p.part_name, p.part_number, p.unit].some((v) => tooLong(v, MAX_SHORT))) {
+      return {
+        ok: false,
+        error: `parts[${i}] name, number and unit are limited to ${MAX_SHORT} characters`,
+      };
+    }
+    if (tooLong(p.notes, MAX_TEXT)) return { ok: false, error: `parts[${i}].notes is too long` };
+    const numeric = typeof p.quantity === 'number' || typeof p.quantity === 'string';
+    const qty = numeric && present(p.quantity) ? Number(p.quantity) : Number.NaN;
+    if (!Number.isFinite(qty) || qty < MIN_QTY || qty > MAX_QTY) {
+      return { ok: false, error: `parts[${i}].quantity must be between ${MIN_QTY} and ${MAX_QTY}` };
     }
     out.push({
       part_name: name,
@@ -34,6 +48,11 @@ function validateCloseout(body = {}) {
   if (!workPerformed) return { ok: false, error: 'work_performed is required' };
   const customerName = text(body.customer_name);
   if (!customerName) return { ok: false, error: 'customer_name is required' };
+  if (tooLong(body.customer_name, MAX_SHORT))
+    return { ok: false, error: 'customer_name is too long' };
+  for (const f of ['work_performed', 'root_cause', 'recommendations', 'follow_up_notes']) {
+    if (tooLong(body[f], MAX_TEXT)) return { ok: false, error: `${f} is too long` };
+  }
   const parts = validateParts(body.parts);
   if (!parts.ok) return parts;
   return {
@@ -63,6 +82,8 @@ function decodeSignature(dataUrl) {
     return { ok: false, error: 'signature is not valid base64' };
   }
   if (buffer.length > SIGNATURE_MAX_BYTES) return { ok: false, error: 'signature is too large' };
+  if (sniffMime(buffer) !== 'image/png')
+    return { ok: false, error: 'signature is not a PNG image' };
   return { ok: true, buffer, mime: 'image/png' };
 }
 
