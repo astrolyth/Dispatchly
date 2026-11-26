@@ -509,3 +509,32 @@ test('the distance_method roadDistanceKm reports is permitted by the CHECK const
     `roadDistanceKm returns method '${method}', which the distance_method CHECK does not allow (${allowed.join(', ')}) — the insert would fail at runtime`
   );
 });
+
+test('re-dispatch clears every per-visit table, not just the stamps', () => {
+  const controller = readSrc('src/controllers/dispatchController.js');
+  // A revived visit must not inherit the abandoned visit's parts or — worst case —
+  // the customer's signature, re-attached to work they never signed for.
+  for (const table of ['dispatch_stamps', 'dispatch_parts', 'dispatch_attachments']) {
+    assert.ok(
+      new RegExp(`DELETE FROM ${table}\\s+WHERE ticket_id`).test(controller),
+      `createDispatch's revive path never clears ${table}`
+    );
+  }
+});
+
+test('cancelling a dispatch clears the closeout, not just the distances', () => {
+  const controller = readSrc('src/controllers/dispatchController.js');
+  const cancel = controller.match(/const cancelDispatch[\s\S]*?\n};/);
+  assert.ok(cancel, 'could not find cancelDispatch');
+  for (const col of [
+    'work_performed',
+    'root_cause',
+    'recommendations',
+    'follow_up_notes',
+    'customer_name',
+    'customer_signed_at',
+    'closeout_by_user_id',
+  ]) {
+    assert.ok(new RegExp(`\\b${col}\\s*=`).test(cancel[0]), `cancelDispatch leaves ${col} set`);
+  }
+});

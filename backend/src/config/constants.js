@@ -70,6 +70,12 @@ const DISPATCH_LOOKBACK_HOURS = 16;
 // GPS stamps with worse accuracy (metres) than this are flagged unverified
 const GPS_ACCURACY_LIMIT_M = 200;
 
+// Closing-call uploads: per-file size cap (bytes), photos per ticket, signature cap, accepted types
+const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
+const UPLOAD_MAX_PHOTOS = 12;
+const SIGNATURE_MAX_BYTES = 1024 * 1024;
+const UPLOAD_MIME_ALLOWLIST = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+
 module.exports = {
   SLA_MINUTES,
   ESCALATION_TEAMS,
@@ -89,4 +95,8 @@ module.exports = {
   CAN_FIELD_WORK,
   DISPATCH_LOOKBACK_HOURS,
   GPS_ACCURACY_LIMIT_M,
+  UPLOAD_MAX_BYTES,
+  UPLOAD_MAX_PHOTOS,
+  SIGNATURE_MAX_BYTES,
+  UPLOAD_MIME_ALLOWLIST,
 };

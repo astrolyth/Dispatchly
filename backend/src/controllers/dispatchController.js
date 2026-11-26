@@ -1,3 +1,5 @@
+const fs = require('node:fs');
+const path = require('node:path');
 const pool = require('../db/pool');
 const { CAN_FIELD_WORK, REQUESTER_ROLES, DISPATCH_LOOKBACK_HOURS } = require('../config/constants');
 const { enrich } = require('../utils/sla');
@@ -120,6 +122,31 @@ const suggestTechnician = async (req, res, next) => {
   }
 };
 
+// Per-visit parts and attachments die with the visit. Returns the attachment storage keys so the
+// caller can unlink the files AFTER the commit (unlinking inside the tx would survive no rollback).
+const clearVisitFiles = async (client, ticketId) => {
+  const { rows } = await client.query(
+    'SELECT storage_key FROM dispatch_attachments WHERE ticket_id = $1',
+    [ticketId]
+  );
+  await client.query('DELETE FROM dispatch_parts WHERE ticket_id = $1', [ticketId]);
+  await client.query('DELETE FROM dispatch_attachments WHERE ticket_id = $1', [ticketId]);
+  return rows.map((r) => r.storage_key);
+};
+
+// Best-effort, each file on its own: a missing or stuck file must never fail the request.
+const UPLOAD_ROOT = path.join(__dirname, '..', '..', 'uploads');
+const unlinkAll = async (keys) => {
+  for (const key of keys) {
+    try {
+      await fs.promises.unlink(path.join(UPLOAD_ROOT, key));
+    } catch (err) {
+      if (err.code !== 'ENOENT')
+        console.error('Could not remove attachment file', key, err.message);
+    }
+  }
+};
+
 /**
  * POST /api/tickets/:id/dispatch
  * Body: { technician_user_id?, scheduled_for? }
@@ -150,7 +177,7 @@ const createDispatch = async (req, res, next) => {
       }
     }
 
-    const { dispatch, ticket } = await withTransaction(async (client) => {
+    const { dispatch, ticket, staleFiles } = await withTransaction(async (client) => {
       const {
         rows: [existing],
       } = await client.query(
@@ -164,8 +191,13 @@ const createDispatch = async (req, res, next) => {
       // Revive is a clean slate: a cancelled visit never produces a mileage claim, so its stamps go
       // (deliberate, narrow exception to append-only stamps; never delete stamps anywhere else).
       // Stale stamps would make Task 6's ON CONFLICT DO NOTHING drop the new depart stamp.
-      if (existing)
+      // The exception covers all three per-visit tables (stamps, parts, attachments): a revived
+      // visit must not inherit the old parts or the customer's signature for work never signed off.
+      let staleFiles = [];
+      if (existing) {
         await client.query('DELETE FROM dispatch_stamps WHERE ticket_id = $1', [ticketId]);
+        staleFiles = await clearVisitFiles(client, ticketId);
+      }
       // A cancelled dispatch has no technician; a scheduled one keeps its own unless replaced
       const keepTech = existing?.state === 'scheduled' ? existing.technician_user_id : null;
 
@@ -204,10 +236,11 @@ const createDispatch = async (req, res, next) => {
           [techId, ticketId]
         );
       }
-      return { dispatch: d, ticket: t };
+      return { dispatch: d, ticket: t, staleFiles };
     });
 
-    // After commit, so a rolled-back dispatch never notifies
+    // After commit, so a rolled-back dispatch never notifies or loses files
+    await unlinkAll(staleFiles);
     if (techId !== null) {
       await notify(
         techId,
@@ -232,7 +265,7 @@ const cancelDispatch = async (req, res, next) => {
     const ticketId = Number(req.params.id);
     const { reason } = req.body;
 
-    const { dispatch, technicianId } = await withTransaction(async (client) => {
+    const { dispatch, technicianId, staleFiles } = await withTransaction(async (client) => {
       const {
         rows: [current],
       } = await client.query('SELECT * FROM ticket_dispatch WHERE ticket_id = $1 FOR UPDATE', [
@@ -248,10 +281,15 @@ const cancelDispatch = async (req, res, next) => {
         `UPDATE ticket_dispatch SET state = $1,
            travel_km = NULL, travel_minutes = NULL, prev_ticket_id = NULL, chain_km = NULL,
            straight_km = NULL, distance_method = NULL,
+           work_performed = NULL, root_cause = NULL, recommendations = NULL,
+           follow_up_required = FALSE, follow_up_notes = NULL, customer_name = NULL,
+           customer_signed_at = NULL, closeout_by_user_id = NULL,
            updated_at = NOW()
          WHERE ticket_id = $2 RETURNING *`,
         [toState, ticketId]
       );
+      // A cancelled row can be a signed closeout (cancel is allowed from work_complete): drop it all
+      const staleFiles = await clearVisitFiles(client, ticketId);
       // Only clear the assignment if this dispatch owns it
       await client.query(
         `UPDATE tickets
@@ -259,8 +297,10 @@ const cancelDispatch = async (req, res, next) => {
          WHERE id = $1 AND assigned_to_user_id = $2`,
         [ticketId, current.technician_user_id]
       );
-      return { dispatch: d, technicianId: current.technician_user_id };
+      return { dispatch: d, technicianId: current.technician_user_id, staleFiles };
     });
+
+    await unlinkAll(staleFiles); // after commit, never inside the transaction
 
     if (technicianId) {
       await notify(
