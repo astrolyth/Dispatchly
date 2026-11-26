@@ -77,10 +77,12 @@ const submitCloseout = async (req, res, next) => {
       // A closeout stays editable until the call is closed: re-submitting rewrites it without a
       // transition, so a network retry is harmless and a correction actually lands.
       const isEdit = dispatch.state === 'work_complete';
+      // Resolved is allowed on an edit (the first submit set it) but Closed is not: someone closed or
+      // reopened the ticket independently, and an edit must not force its status back to Resolved.
+      if (ticket.status === 'Closed' || (!isEdit && ticket.status === 'Resolved')) {
+        throw httpError(409, `Ticket is ${ticket.status}`);
+      }
       if (!isEdit) {
-        if (['Resolved', 'Closed'].includes(ticket.status)) {
-          throw httpError(409, `Ticket is ${ticket.status}`);
-        }
         assertTransition(dispatch.state, 'work_complete', {
           assignmentStatus: ticket.assignment_status,
           isAssignedTechnician: true,

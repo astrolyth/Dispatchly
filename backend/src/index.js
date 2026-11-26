@@ -38,7 +38,7 @@ app.use(
 // The closeout route parses its own larger body (signature data URL); every other path keeps the default.
 const jsonParser = express.json();
 app.use((req, res, next) =>
-  req.path.endsWith('/dispatch/closeout') ? next() : jsonParser(req, res, next)
+  /\/dispatch\/closeout\/?$/i.test(req.path) ? next() : jsonParser(req, res, next)
 );
 app.use(cookieParser());
 

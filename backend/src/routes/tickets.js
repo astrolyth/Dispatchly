@@ -100,9 +100,10 @@ router.post(
 
 router.post(
   '/:id/dispatch/closeout',
-  express.json({ limit: '2mb' }), // the global parser skips this path; see index.js
   requireRole(...CAN_FIELD_WORK),
   requireTicketAccess,
+  // After auth on purpose: only an authorised caller may make us parse 2MB. index.js skips the global parser here.
+  express.json({ limit: '2mb' }),
   submitCloseout
 );
 router.post(
