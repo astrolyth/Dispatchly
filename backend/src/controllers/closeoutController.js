@@ -400,4 +400,69 @@ const closeCall = async (req, res, next) => {
   }
 };
 
-module.exports = { submitCloseout, uploadPhoto, downloadAttachment, closeCall, upload };
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const isoDay = (v) => {
+  if (!DATE_RE.test(v)) return null;
+  const d = new Date(`${v}T00:00:00Z`);
+  return Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== v ? null : v;
+};
+
+/**
+ * GET /api/dispatch/mileage?from=YYYY-MM-DD&to=YYYY-MM-DD&technician_id=
+ * Per-technician mileage. Counts work_complete AND closed visits (both are "work done"),
+ * never cancelled/scheduled/en_route/on_site. Technicians with no visits in range are absent.
+ * Totals are summed in SQL; NUMERIC arrives as a string, so they are passed through as strings.
+ * `verified_*` vs `unverified_*` keeps GPS-refused / straight-line fallback km out of the signed-off figure.
+ */
+const getMileageReport = async (req, res, next) => {
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    const monthAgo = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+    const from = req.query.from === undefined ? monthAgo : isoDay(String(req.query.from));
+    const to = req.query.to === undefined ? today : isoDay(String(req.query.to));
+    if (!from || !to)
+      return res.status(400).json({ error: 'from/to must be valid YYYY-MM-DD dates' });
+    if (from > to) return res.status(400).json({ error: 'from must not be after to' });
+    let techId = null;
+    if (req.query.technician_id !== undefined) {
+      techId = Number(req.query.technician_id);
+      if (!Number.isInteger(techId) || techId <= 0) {
+        return res.status(400).json({ error: 'Invalid technician_id' });
+      }
+    }
+    // `to` is inclusive of the whole day; day boundaries are UTC.
+    const { rows } = await pool.query(
+      `SELECT d.technician_user_id AS technician_id,
+              u.name AS technician_name,
+              COUNT(*)::int AS visits,
+              COALESCE(SUM(d.travel_km), 0)::text AS travel_km,
+              COALESCE(SUM(d.chain_km), 0)::text AS chain_km,
+              COALESCE(SUM(d.travel_km) FILTER (WHERE d.distance_verified), 0)::text AS travel_km_verified,
+              COALESCE(SUM(d.travel_km) FILTER (WHERE NOT d.distance_verified), 0)::text AS travel_km_unverified,
+              COALESCE(SUM(d.chain_km) FILTER (WHERE d.distance_verified), 0)::text AS chain_km_verified,
+              COALESCE(SUM(d.chain_km) FILTER (WHERE NOT d.distance_verified), 0)::text AS chain_km_unverified,
+              COUNT(*) FILTER (WHERE NOT d.distance_verified)::int AS unverified_visits
+       FROM ticket_dispatch d
+       JOIN users u ON u.id = d.technician_user_id
+       WHERE d.state IN ('work_complete', 'closed')
+         AND d.on_site_at >= $1::date
+         AND d.on_site_at < ($2::date + 1)
+         AND ($3::int IS NULL OR d.technician_user_id = $3)
+       GROUP BY d.technician_user_id, u.name
+       ORDER BY u.name`,
+      [from, to, techId]
+    );
+    res.json({ from, to, technicians: rows });
+  } catch (err) {
+    next(err);
+  }
+};
+
+module.exports = {
+  submitCloseout,
+  uploadPhoto,
+  downloadAttachment,
+  closeCall,
+  getMileageReport,
+  upload,
+};
