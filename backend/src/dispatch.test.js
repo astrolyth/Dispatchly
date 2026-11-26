@@ -510,26 +510,42 @@ test('the distance_method roadDistanceKm reports is permitted by the CHECK const
   );
 });
 
-test('re-dispatch clears every per-visit table, not just the stamps', () => {
+test('both re-dispatch and cancel clear every per-visit table via clearVisitFiles', () => {
   const controller = readSrc('src/controllers/dispatchController.js');
   // A revived visit must not inherit the abandoned visit's parts or — worst case —
   // the customer's signature, re-attached to work they never signed for.
   for (const table of ['dispatch_stamps', 'dispatch_parts', 'dispatch_attachments']) {
     assert.ok(
       new RegExp(`DELETE FROM ${table}\\s+WHERE ticket_id`).test(controller),
-      `createDispatch's revive path never clears ${table}`
+      `no DELETE FROM ${table} in the controller`
     );
   }
+  // The parts/attachments DELETEs live in the helper, so each path must actually call it.
+  // Assumes each handler ends at the first column-0 "};" (true for this file's style).
+  const create = controller.match(/const createDispatch[\s\S]*?\n};/);
+  assert.ok(create, 'could not find createDispatch');
+  assert.ok(
+    /if \(existing\) \{[\s\S]*clearVisitFiles\(client/.test(create[0]),
+    "createDispatch's revive path (inside if (existing)) never calls clearVisitFiles"
+  );
+  const cancel = controller.match(/const cancelDispatch[\s\S]*?\n};/);
+  assert.ok(cancel, 'could not find cancelDispatch');
+  assert.ok(
+    /clearVisitFiles\(client/.test(cancel[0]),
+    'cancelDispatch never calls clearVisitFiles'
+  );
 });
 
-test('cancelling a dispatch clears the closeout, not just the distances', () => {
+test('cancelling a dispatch nulls every closeout column', () => {
   const controller = readSrc('src/controllers/dispatchController.js');
+  // Assumes the handler ends at the first column-0 "};" (true for this file's style).
   const cancel = controller.match(/const cancelDispatch[\s\S]*?\n};/);
   assert.ok(cancel, 'could not find cancelDispatch');
   for (const col of [
     'work_performed',
     'root_cause',
     'recommendations',
+    'follow_up_required',
     'follow_up_notes',
     'customer_name',
     'customer_signed_at',
