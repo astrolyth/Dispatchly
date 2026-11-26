@@ -797,6 +797,11 @@ function DispatchPanel({ dispatch, isStaff, canViewFiles }) {
                 ))}
             </>
           )}
+          {!canViewFiles && (
+            <p className="text-xs text-gray-500">
+              Photos and signature are visible to the assigned technician and dispatchers.
+            </p>
+          )}
           {dispatch.customer_name && (
             <p className="text-xs text-gray-500">Signed by {dispatch.customer_name}</p>
           )}

@@ -48,7 +48,7 @@ export async function fieldJobAction({ request, params }) {
     case 'on_site':
       return post('dispatch/on-site', await currentPosition());
     case 'close':
-      return post('dispatch/close', {});
+      return post('dispatch/close', await currentPosition());
     case 'add_note':
       return post('comments', { body: formData.get('body'), is_internal: true });
     case 'log_time':
