@@ -4,6 +4,7 @@ const { assertTransition, ticketStatusFor } = require('../services/dispatchState
 const { notifyMany } = require('../services/notifier');
 const { onTicketResolved } = require('../services/scheduleManager');
 const fs = require('node:fs');
+const { pipeline } = require('node:stream/promises');
 const multer = require('multer');
 const {
   buildStorageKey,
@@ -15,8 +16,14 @@ const {
 const { validateCloseout, decodeSignature, sniffMime } = require('../utils/closeout');
 const { validateStamp } = require('../utils/coords');
 const { canViewTicket } = require('../utils/ticketAccess');
-const { UPLOAD_MAX_BYTES, UPLOAD_MAX_PHOTOS, REQUESTER_ROLES } = require('../config/constants');
+const {
+  CAN_DISPATCH,
+  UPLOAD_MAX_BYTES,
+  UPLOAD_MAX_PHOTOS,
+  REQUESTER_ROLES,
+} = require('../config/constants');
 
+const CAPTION_MAX = 500;
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
 /**
@@ -187,7 +194,8 @@ const uploadSingle = multer({
 const upload = (req, res, next) =>
   uploadSingle(req, res, (err) => {
     if (!err) return next();
-    if (err instanceof multer.MulterError) {
+    // MulterError, plus busboy's own parse errors (malformed body, "Unexpected end of form") which carry no status
+    if (err instanceof multer.MulterError || !err.status) {
       return next(httpError(400, `Upload rejected: ${err.message}`));
     }
     next(err);
@@ -205,7 +213,8 @@ const uploadPhoto = async (req, res, next) => {
     const userId = Number(req.user.userId);
     const file = req.file;
     if (!file) return res.status(400).json({ error: 'file is required' });
-    if (!extensionFor(file.mimetype)) {
+    // Photos are images only; PDF stays in UPLOAD_MIME_ALLOWLIST for a future 'document' kind.
+    if (!extensionFor(file.mimetype) || !file.mimetype.startsWith('image/')) {
       return res.status(400).json({ error: 'Unsupported file type' });
     }
     // The declared type is client-controlled; the bytes must agree with it.
@@ -213,6 +222,9 @@ const uploadPhoto = async (req, res, next) => {
       return res.status(400).json({ error: 'File content does not match its declared type' });
     }
     const caption = typeof req.body.caption === 'string' ? req.body.caption.trim() || null : null;
+    if (caption && caption.length > CAPTION_MAX) {
+      return res.status(400).json({ error: `caption must be at most ${CAPTION_MAX} characters` });
+    }
     let key = null;
 
     const row = await withTransaction(async (client) => {
@@ -273,33 +285,42 @@ const downloadAttachment = async (req, res, next) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid id' });
-    // Requesters pass canViewTicket on their own ticket but never see site photos or signatures.
+    // Deliberate narrowing relative to general ticket visibility (canViewTicket): customer-premises
+    // photos and signatures are more sensitive than ticket text, so only the assigned technician
+    // (any field role) or a dispatcher may fetch them. Do not "fix" this back to canViewTicket alone.
     if (REQUESTER_ROLES.includes(req.user.role)) {
       return res.status(403).json({ error: 'Forbidden' });
     }
     const {
       rows: [a],
     } = await pool.query(
-      `SELECT a.storage_key, a.mime, a.bytes, t.created_by_user_id, t.assigned_to_user_id
+      `SELECT a.storage_key, a.mime, t.created_by_user_id, t.assigned_to_user_id
        FROM dispatch_attachments a JOIN tickets t ON t.id = a.ticket_id WHERE a.id = $1`,
       [id]
     );
     if (!a) return res.status(404).json({ error: 'Attachment not found' });
-    if (!canViewTicket(req.user, a)) return res.status(403).json({ error: 'Forbidden' });
+    const isAssigned = a.assigned_to_user_id === Number(req.user.userId);
+    if (!(isAssigned || CAN_DISPATCH.includes(req.user.role)) || !canViewTicket(req.user, a)) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
 
-    const stream = fs.createReadStream(resolvePath(a.storage_key));
-    stream.on('error', (err) => {
-      if (res.headersSent) return res.destroy(err);
-      next(err.code === 'ENOENT' ? httpError(404, 'File not found') : err);
+    const file = resolvePath(a.storage_key);
+    // Length from the file itself, not the stored column, so the framing can never disagree.
+    const st = await fs.promises.stat(file).catch((err) => {
+      throw err.code === 'ENOENT' ? httpError(404, 'File not found') : err;
     });
-    stream.on('open', () => {
-      res.set({
-        'Content-Type': a.mime,
-        'Content-Length': a.bytes,
-        'X-Content-Type-Options': 'nosniff',
-        'Cache-Control': 'private, no-store',
-      });
-      stream.pipe(res);
+    res.set({
+      'Content-Type': a.mime,
+      'Content-Length': st.size,
+      // A PDF is served from this origin, so it must not run in the viewer: attachment + sandboxed CSP.
+      'Content-Disposition': a.mime.startsWith('image/') ? 'inline' : 'attachment',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'private, no-store',
+    });
+    // pipeline destroys the file stream if the client aborts, so the fd never leaks.
+    await pipeline(fs.createReadStream(file), res).catch((err) => {
+      if (!res.headersSent) throw err;
     });
   } catch (err) {
     next(err);
@@ -332,7 +353,12 @@ const closeCall = async (req, res, next) => {
       );
       if (!ticket) throw httpError(404, 'Ticket not found');
 
-      const stamp = validateStamp(req.body);
+      // No lat/lng/source at all means "no position", same as an explicit source: 'unavailable'.
+      const b = req.body ?? {};
+      const noPosition = [b.lat, b.lng, b.source].every(
+        (v) => v === undefined || v === null || v === ''
+      );
+      const stamp = validateStamp(noPosition ? { ...b, source: 'unavailable' } : b);
       if (!stamp.ok) throw httpError(400, stamp.error);
       const pos = stamp.value;
 
