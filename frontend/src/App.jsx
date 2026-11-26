@@ -7,6 +7,7 @@ import ChangeDetailPage, { changeDetailAction, changeDetailLoader } from './page
 import ChangesPage, { changesAction, changesLoader } from './pages/ChangesPage';
 import DashboardPage, { dashboardLoader } from './pages/DashboardPage';
 import DispatchBoardPage, { dispatchBoardAction, dispatchBoardLoader } from './pages/DispatchBoardPage';
+import FieldCloseoutPage from './pages/FieldCloseoutPage';
 import FieldJobPage, { fieldJobAction, fieldJobLoader } from './pages/FieldJobPage';
 import FieldJobsPage, { fieldJobsLoader } from './pages/FieldJobsPage';
 import { KbArticlePage, kbArticleLoader } from './pages/KbArticlePage';
@@ -153,6 +154,7 @@ const router = createBrowserRouter([
         loader: fieldJobLoader,
         action: fieldJobAction,
       },
+      { path: 'field/:id/closeout', element: <FieldCloseoutPage /> },
 
       // Skills management
       { path: 'skills', element: <SkillsPage />, loader: skillsLoader },

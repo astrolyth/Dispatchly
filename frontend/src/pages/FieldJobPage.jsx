@@ -47,6 +47,8 @@ export async function fieldJobAction({ request, params }) {
       return post('dispatch/en-route', await currentPosition());
     case 'on_site':
       return post('dispatch/on-site', await currentPosition());
+    case 'close':
+      return post('dispatch/close', {});
     case 'add_note':
       return post('comments', { body: formData.get('body'), is_internal: true });
     case 'log_time':
@@ -70,8 +72,12 @@ function primaryAction(assignmentStatus, state) {
           return { intent: 'en_route', label: 'Going on site' };
         case 'en_route':
           return { intent: 'on_site', label: "I'm on site" };
+        case 'on_site':
+          return { intent: 'closeout', label: 'Complete the call', to: 'closeout' };
+        case 'work_complete':
+          return { intent: 'close', label: 'Close call' };
         default:
-          return null; // work_complete / closed are Phase 2
+          return null; // closed: nothing left to do
       }
     default:
       return null;
@@ -130,14 +136,23 @@ export default function FieldJobPage() {
 
         {action && (
           <div className="space-y-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => fetcher.submit({ _intent: action.intent }, { method: 'post' })}
-              className="btn btn-primary w-full min-h-[56px] text-base"
-            >
-              {busy ? 'Working…' : action.label}
-            </button>
+            {action.to ? (
+              <Link
+                to={action.to}
+                className="btn btn-primary w-full min-h-[56px] text-base flex items-center justify-center"
+              >
+                {action.label}
+              </Link>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => fetcher.submit({ _intent: action.intent }, { method: 'post' })}
+                className="btn btn-primary w-full min-h-[56px] text-base"
+              >
+                {busy ? 'Working…' : action.label}
+              </button>
+            )}
             {action.intent === 'en_route' && (
               <p className="text-xs text-gray-500 text-center">
                 Your phone will ask for your location to record travel distance. You can still
@@ -147,6 +162,14 @@ export default function FieldJobPage() {
           </div>
         )}
         {error && <p className="text-sm text-red-600">{error}</p>}
+
+        {dispatch?.state === 'closed' && (
+          <div className="card p-4 space-y-1 text-sm text-gray-700">
+            <p className="font-semibold text-green-700">Call completed and closed</p>
+            {dispatch.customer_name && <p>Signed by {dispatch.customer_name}</p>}
+            {dispatch.travel_km != null && <p>Travel: {km(dispatch.travel_km)}</p>}
+          </div>
+        )}
 
         {ticket.assignment_status === 'pending_acceptance' && (
           <fetcher.Form method="post" className="card p-4 space-y-2">

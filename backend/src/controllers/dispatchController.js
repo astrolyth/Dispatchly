@@ -351,7 +351,18 @@ const getDispatch = async (req, res, next) => {
        FROM dispatch_stamps WHERE ticket_id = $1 ORDER BY captured_at ASC`,
       [req.params.id]
     );
-    res.json({ ...dispatch, stamps });
+    const { rows: parts } = await pool.query(
+      `SELECT id, part_name, part_number, quantity, unit, notes
+       FROM dispatch_parts WHERE ticket_id = $1 ORDER BY id`,
+      [req.params.id]
+    );
+    // storage_key stays server-side; the client fetches files by id
+    const { rows: attachments } = await pool.query(
+      `SELECT id, kind, mime, caption, created_at
+       FROM dispatch_attachments WHERE ticket_id = $1 ORDER BY id`,
+      [req.params.id]
+    );
+    res.json({ ...dispatch, stamps, parts, attachments });
   } catch (err) {
     next(err);
   }
