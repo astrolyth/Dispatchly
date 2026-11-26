@@ -591,8 +591,18 @@ test('resolvePath refuses to escape the uploads root', () => {
     'dispatch/../../etc/passwd',
     '/etc/passwd',
     'dispatch/1/../../../../etc/passwd',
+    '../uploads-evil/x', // sibling dir sharing the root's prefix: needs the path.sep check
+    'dispatch/1/a\0b.png',
+    null,
+    undefined,
+    {},
+    ['a', 'b'],
   ]) {
-    assert.throws(() => resolvePath(evil), /outside|invalid/i, `${evil} must be refused`);
+    assert.throws(
+      () => resolvePath(evil),
+      (e) => e.status === 400 && /outside|invalid/i.test(e.message),
+      `${JSON.stringify(evil)} must be refused with 400`
+    );
   }
   // A legitimate key resolves inside the root.
   const ok = resolvePath('dispatch/7/abc.png');
@@ -668,4 +678,16 @@ test('decodeSignature accepts only a PNG data URL within the size cap', () => {
   // Over the 1 MB decoded cap.
   const huge = `data:image/png;base64,${Buffer.alloc(1048577).toString('base64')}`;
   assert.equal(decodeSignature(huge).ok, false);
+});
+
+test('buildStorageKey refuses a ticketId that is not a positive integer', () => {
+  const { buildStorageKey } = require('./services/attachmentStore');
+  for (const bad of ['../../x', '1/../..', '1.5', undefined, null, 0, -3, '', 'abc']) {
+    assert.throws(
+      () => buildStorageKey(bad, 'image/png'),
+      (e) => e.status === 400,
+      `ticketId ${JSON.stringify(bad)} must be refused`
+    );
+  }
+  assert.match(buildStorageKey('42', 'image/png'), /^dispatch\/42\//);
 });
