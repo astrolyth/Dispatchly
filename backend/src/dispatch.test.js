@@ -599,3 +599,23 @@ test('resolvePath refuses to escape the uploads root', () => {
   assert.ok(ok.includes('uploads'), ok);
   assert.ok(ok.endsWith('dispatch/7/abc.png'), ok);
 });
+
+test('buildStorageKey refuses a mime it cannot name an extension for', () => {
+  const { buildStorageKey } = require('./services/attachmentStore');
+  for (const bad of [
+    'text/html',
+    'image/svg+xml',
+    'application/octet-stream',
+    '',
+    null,
+    undefined,
+  ]) {
+    assert.throws(
+      () => buildStorageKey(42, bad),
+      (e) => e.status === 400,
+      `mime ${JSON.stringify(bad)} must be refused, not turned into a .null key`
+    );
+  }
+  // The allowlist still works.
+  assert.match(buildStorageKey(42, 'image/png'), /^dispatch\/42\/[0-9a-f-]{36}\.png$/);
+});

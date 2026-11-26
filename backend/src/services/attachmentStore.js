@@ -15,8 +15,15 @@ const EXT = {
 
 const extensionFor = (mime) => (UPLOAD_MIME_ALLOWLIST.includes(mime) ? EXT[mime] : null);
 
-const buildStorageKey = (ticketId, mime) =>
-  `dispatch/${ticketId}/${crypto.randomUUID()}.${extensionFor(mime)}`;
+const buildStorageKey = (ticketId, mime) => {
+  const ext = extensionFor(mime);
+  if (!ext) {
+    const err = new Error(`Unsupported attachment type: ${JSON.stringify(mime)}`);
+    err.status = 400;
+    throw err;
+  }
+  return `dispatch/${ticketId}/${crypto.randomUUID()}.${ext}`;
+};
 
 // Compare resolved absolute paths; scanning the key for ".." would miss absolute paths.
 const resolvePath = (storageKey) => {
