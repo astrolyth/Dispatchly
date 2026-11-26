@@ -1,5 +1,3 @@
-const fs = require('node:fs');
-const path = require('node:path');
 const pool = require('../db/pool');
 const { CAN_FIELD_WORK, REQUESTER_ROLES, DISPATCH_LOOKBACK_HOURS } = require('../config/constants');
 const { enrich } = require('../utils/sla');
@@ -8,6 +6,7 @@ const { findBestAgent } = require('../services/skillsRouter');
 const { withTransaction } = require('../db/tx');
 const { assertTransition, ticketStatusFor } = require('../services/dispatchState');
 const { validateStamp } = require('../utils/coords');
+const { removeKey } = require('../services/attachmentStore');
 const { haversineKm, pickPreviousStamp, roadDistanceKm } = require('../services/distance');
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
@@ -135,11 +134,10 @@ const clearVisitFiles = async (client, ticketId) => {
 };
 
 // Best-effort, each file on its own: a missing or stuck file must never fail the request.
-const UPLOAD_ROOT = path.join(__dirname, '..', '..', 'uploads');
 const unlinkAll = async (keys) => {
   for (const key of keys) {
     try {
-      await fs.promises.unlink(path.join(UPLOAD_ROOT, key));
+      await removeKey(key);
     } catch (err) {
       if (err.code !== 'ENOENT')
         console.error('Could not remove attachment file', key, err.message);

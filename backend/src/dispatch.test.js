@@ -551,6 +551,51 @@ test('cancelling a dispatch nulls every closeout column', () => {
     'customer_signed_at',
     'closeout_by_user_id',
   ]) {
-    assert.ok(new RegExp(`\\b${col}\\s*=`).test(cancel[0]), `cancelDispatch leaves ${col} set`);
+    assert.ok(
+      new RegExp(`\\b${col}\\s*=\\s*(NULL|FALSE)\\b`).test(cancel[0]),
+      `cancelDispatch leaves ${col} set`
+    );
   }
+});
+
+test('extensionFor maps the allowlist and rejects everything else', () => {
+  const { extensionFor } = require('./services/attachmentStore');
+  assert.equal(extensionFor('image/jpeg'), 'jpg');
+  assert.equal(extensionFor('image/png'), 'png');
+  assert.equal(extensionFor('image/webp'), 'webp');
+  assert.equal(extensionFor('application/pdf'), 'pdf');
+  for (const bad of [
+    'text/html',
+    'image/svg+xml',
+    'application/octet-stream',
+    '',
+    null,
+    undefined,
+  ]) {
+    assert.equal(extensionFor(bad), null, `${bad} must not be accepted`);
+  }
+});
+
+test('buildStorageKey never uses client input in the filename', () => {
+  const { buildStorageKey } = require('./services/attachmentStore');
+  const key = buildStorageKey(42, 'image/png');
+  assert.match(key, /^dispatch\/42\/[0-9a-f-]{36}\.png$/);
+  // Two calls never collide.
+  assert.notEqual(key, buildStorageKey(42, 'image/png'));
+});
+
+test('resolvePath refuses to escape the uploads root', () => {
+  const { resolvePath } = require('./services/attachmentStore');
+  for (const evil of [
+    '../../etc/passwd',
+    'dispatch/../../etc/passwd',
+    '/etc/passwd',
+    'dispatch/1/../../../../etc/passwd',
+  ]) {
+    assert.throws(() => resolvePath(evil), /outside|invalid/i, `${evil} must be refused`);
+  }
+  // A legitimate key resolves inside the root.
+  const ok = resolvePath('dispatch/7/abc.png');
+  assert.ok(ok.includes('uploads'), ok);
+  assert.ok(ok.endsWith('dispatch/7/abc.png'), ok);
 });
