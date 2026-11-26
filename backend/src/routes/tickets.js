@@ -14,7 +14,12 @@ const {
   declineAssignment,
   requireTicketAccess,
 } = require('../controllers/ticketController');
-const { submitCloseout } = require('../controllers/closeoutController');
+const {
+  submitCloseout,
+  uploadPhoto,
+  closeCall,
+  upload,
+} = require('../controllers/closeoutController');
 const { getApproval, approveTicket, rejectTicket } = require('../controllers/approvalController');
 const { getTimeEntries, logTime } = require('../controllers/timeController');
 const { getTicketProblems } = require('../controllers/problemController');
@@ -99,6 +104,14 @@ router.post(
   requireTicketAccess,
   submitCloseout
 );
+router.post(
+  '/:id/dispatch/photos',
+  requireRole(...CAN_FIELD_WORK),
+  requireTicketAccess,
+  upload,
+  uploadPhoto
+);
+router.post('/:id/dispatch/close', requireRole(...CAN_FIELD_WORK), requireTicketAccess, closeCall);
 
 // Assignment accept / decline — technicians only
 router.post('/:id/accept', requireRole('technician', 'agent', 'specialist'), acceptAssignment);

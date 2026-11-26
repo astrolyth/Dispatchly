@@ -691,3 +691,18 @@ test('buildStorageKey refuses a ticketId that is not a positive integer', () => 
   }
   assert.match(buildStorageKey('42', 'image/png'), /^dispatch\/42\//);
 });
+
+test('sniffMime identifies the allowlisted types and rejects a disguised file', () => {
+  const { sniffMime } = require('./utils/closeout');
+  assert.equal(sniffMime(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0])), 'image/jpeg');
+  assert.equal(
+    sniffMime(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+    'image/png'
+  );
+  assert.equal(sniffMime(Buffer.from('RIFF\x01\x02\x03\x04WEBPVP8 ', 'latin1')), 'image/webp');
+  assert.equal(sniffMime(Buffer.from('RIFF\x01\x02\x03\x04WAVEfmt ', 'latin1')), null);
+  assert.equal(sniffMime(Buffer.from('%PDF-1.7\n')), 'application/pdf');
+  // An HTML file renamed to .png with a forged multipart mimetype.
+  assert.equal(sniffMime(Buffer.from('<html><script>alert(1)</script>')), null);
+  assert.equal(sniffMime(Buffer.alloc(0)), null);
+});

@@ -66,4 +66,19 @@ function decodeSignature(dataUrl) {
   return { ok: true, buffer, mime: 'image/png' };
 }
 
-module.exports = { validateCloseout, decodeSignature };
+// Identify a file by its leading bytes; the multipart mimetype is client-supplied and untrusted.
+function sniffMime(buf) {
+  const starts = (bytes, at = 0) => bytes.every((b, i) => buf[at + i] === b);
+  const ascii = (s, at) =>
+    starts(
+      [...s].map((c) => c.charCodeAt(0)),
+      at
+    );
+  if (starts([0xff, 0xd8, 0xff])) return 'image/jpeg';
+  if (starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png';
+  if (ascii('RIFF', 0) && ascii('WEBP', 8)) return 'image/webp';
+  if (ascii('%PDF', 0)) return 'application/pdf';
+  return null;
+}
+
+module.exports = { validateCloseout, decodeSignature, sniffMime };

@@ -1,9 +1,21 @@
+const pool = require('../db/pool');
 const { withTransaction } = require('../db/tx');
 const { assertTransition, ticketStatusFor } = require('../services/dispatchState');
 const { notifyMany } = require('../services/notifier');
 const { onTicketResolved } = require('../services/scheduleManager');
-const { buildStorageKey, writeBuffer, removeKey } = require('../services/attachmentStore');
-const { validateCloseout, decodeSignature } = require('../utils/closeout');
+const fs = require('node:fs');
+const multer = require('multer');
+const {
+  buildStorageKey,
+  writeBuffer,
+  removeKey,
+  resolvePath,
+  extensionFor,
+} = require('../services/attachmentStore');
+const { validateCloseout, decodeSignature, sniffMime } = require('../utils/closeout');
+const { validateStamp } = require('../utils/coords');
+const { canViewTicket } = require('../utils/ticketAccess');
+const { UPLOAD_MAX_BYTES, UPLOAD_MAX_PHOTOS, REQUESTER_ROLES } = require('../config/constants');
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -144,4 +156,200 @@ const submitCloseout = async (req, res, next) => {
   }
 };
 
-module.exports = { submitCloseout };
+// Memory storage: bytes reach disk only via attachmentStore, never under a client-chosen name.
+const uploadSingle = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: UPLOAD_MAX_BYTES, files: 1 },
+}).single('file');
+
+const upload = (req, res, next) =>
+  uploadSingle(req, res, (err) => {
+    if (!err) return next();
+    if (err instanceof multer.MulterError) {
+      return next(httpError(400, `Upload rejected: ${err.message}`));
+    }
+    next(err);
+  });
+
+/**
+ * POST /api/tickets/:id/dispatch/photos  (multipart: file, caption?)
+ */
+const uploadPhoto = async (req, res, next) => {
+  try {
+    const ticketId = Number(req.params.id);
+    if (!Number.isInteger(ticketId) || ticketId <= 0) {
+      return res.status(400).json({ error: 'Invalid ticket id' });
+    }
+    const userId = Number(req.user.userId);
+    const file = req.file;
+    if (!file) return res.status(400).json({ error: 'file is required' });
+    if (!extensionFor(file.mimetype)) {
+      return res.status(400).json({ error: 'Unsupported file type' });
+    }
+    // The declared type is client-controlled; the bytes must agree with it.
+    if (sniffMime(file.buffer) !== file.mimetype) {
+      return res.status(400).json({ error: 'File content does not match its declared type' });
+    }
+    const caption = typeof req.body.caption === 'string' ? req.body.caption.trim() || null : null;
+    let key = null;
+
+    const row = await withTransaction(async (client) => {
+      // Same lock clearVisitFiles' callers hold: a concurrent re-dispatch cannot orphan this file.
+      const {
+        rows: [dispatch],
+      } = await client.query('SELECT * FROM ticket_dispatch WHERE ticket_id = $1 FOR UPDATE', [
+        ticketId,
+      ]);
+      if (!dispatch) throw httpError(404, 'Dispatch not found');
+      const {
+        rows: [ticket],
+      } = await client.query('SELECT assigned_to_user_id FROM tickets WHERE id = $1 FOR UPDATE', [
+        ticketId,
+      ]);
+      if (!ticket) throw httpError(404, 'Ticket not found');
+      if (ticket.assigned_to_user_id !== userId) {
+        throw httpError(403, 'Only the assigned technician may upload photos');
+      }
+      if (['closed', 'cancelled'].includes(dispatch.state)) {
+        throw httpError(409, `Dispatch is ${dispatch.state}`);
+      }
+      const {
+        rows: [{ n }],
+      } = await client.query(
+        `SELECT COUNT(*)::int AS n FROM dispatch_attachments WHERE ticket_id = $1 AND kind = 'photo'`,
+        [ticketId]
+      );
+      if (n >= UPLOAD_MAX_PHOTOS) {
+        throw httpError(400, `A call may have at most ${UPLOAD_MAX_PHOTOS} photos`);
+      }
+      key = buildStorageKey(ticketId, file.mimetype);
+      await writeBuffer(key, file.buffer);
+      const {
+        rows: [inserted],
+      } = await client.query(
+        `INSERT INTO dispatch_attachments (ticket_id, kind, storage_key, mime, bytes, caption, uploaded_by)
+         VALUES ($1, 'photo', $2, $3, $4, $5, $6)
+         RETURNING id, ticket_id, kind, mime, bytes, caption, storage_key, created_at`,
+        [ticketId, key, file.mimetype, file.size, caption, userId]
+      );
+      return inserted;
+    }).catch(async (err) => {
+      if (key) await removeKey(key).catch(() => {});
+      throw err;
+    });
+
+    res.json(row);
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * GET /api/dispatch/attachments/:id
+ */
+const downloadAttachment = async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid id' });
+    // Requesters pass canViewTicket on their own ticket but never see site photos or signatures.
+    if (REQUESTER_ROLES.includes(req.user.role)) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    const {
+      rows: [a],
+    } = await pool.query(
+      `SELECT a.storage_key, a.mime, a.bytes, t.created_by_user_id, t.assigned_to_user_id
+       FROM dispatch_attachments a JOIN tickets t ON t.id = a.ticket_id WHERE a.id = $1`,
+      [id]
+    );
+    if (!a) return res.status(404).json({ error: 'Attachment not found' });
+    if (!canViewTicket(req.user, a)) return res.status(403).json({ error: 'Forbidden' });
+
+    const stream = fs.createReadStream(resolvePath(a.storage_key));
+    stream.on('error', (err) => {
+      if (res.headersSent) return res.destroy(err);
+      next(err.code === 'ENOENT' ? httpError(404, 'File not found') : err);
+    });
+    stream.on('open', () => {
+      res.set({
+        'Content-Type': a.mime,
+        'Content-Length': a.bytes,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, no-store',
+      });
+      stream.pipe(res);
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * POST /api/tickets/:id/dispatch/close  Body: { lat?, lng?, accuracy_m? }
+ */
+const closeCall = async (req, res, next) => {
+  try {
+    const ticketId = Number(req.params.id);
+    if (!Number.isInteger(ticketId) || ticketId <= 0) {
+      return res.status(400).json({ error: 'Invalid ticket id' });
+    }
+    const userId = Number(req.user.userId);
+
+    const body = await withTransaction(async (client) => {
+      const {
+        rows: [dispatch],
+      } = await client.query('SELECT * FROM ticket_dispatch WHERE ticket_id = $1 FOR UPDATE', [
+        ticketId,
+      ]);
+      if (!dispatch) throw httpError(404, 'Dispatch not found');
+      const {
+        rows: [ticket],
+      } = await client.query(
+        `SELECT assigned_to_user_id, assignment_status FROM tickets WHERE id = $1 FOR UPDATE`,
+        [ticketId]
+      );
+      if (!ticket) throw httpError(404, 'Ticket not found');
+
+      const stamp = validateStamp(req.body);
+      if (!stamp.ok) throw httpError(400, stamp.error);
+      const pos = stamp.value;
+
+      if (ticket.assigned_to_user_id !== userId) {
+        throw httpError(403, 'Only the assigned technician may close the call');
+      }
+      if (dispatch.state === 'closed') return dispatch;
+      assertTransition(dispatch.state, 'close', {
+        assignmentStatus: ticket.assignment_status,
+        isAssignedTechnician: true,
+        isDispatcher: false,
+      });
+
+      if (pos.source !== 'unavailable') {
+        await client.query(
+          `INSERT INTO dispatch_stamps
+             (ticket_id, user_id, kind, lat, lng, accuracy_m, source, device_captured_at)
+           VALUES ($1, $2, 'close', $3, $4, $5, $6, $7)
+           ON CONFLICT (ticket_id, kind) DO NOTHING`,
+          [ticketId, userId, pos.lat, pos.lng, pos.accuracy_m, pos.source, pos.device_captured_at]
+        );
+      }
+      const {
+        rows: [updated],
+      } = await client.query(
+        `UPDATE ticket_dispatch SET state = 'closed', closed_at = NOW(), updated_at = NOW()
+         WHERE ticket_id = $1 RETURNING *`,
+        [ticketId]
+      );
+      await client.query(
+        `UPDATE tickets SET status = $1, closed_at = NOW(), updated_at = NOW() WHERE id = $2`,
+        [ticketStatusFor('close'), ticketId]
+      );
+      return updated;
+    });
+    res.json(body);
+  } catch (err) {
+    next(err);
+  }
+};
+
+module.exports = { submitCloseout, uploadPhoto, downloadAttachment, closeCall, upload };
