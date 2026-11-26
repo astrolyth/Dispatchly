@@ -14,6 +14,7 @@ const {
   declineAssignment,
   requireTicketAccess,
 } = require('../controllers/ticketController');
+const { submitCloseout } = require('../controllers/closeoutController');
 const { getApproval, approveTicket, rejectTicket } = require('../controllers/approvalController');
 const { getTimeEntries, logTime } = require('../controllers/timeController');
 const { getTicketProblems } = require('../controllers/problemController');
@@ -90,6 +91,13 @@ router.post(
   requireRole(...CAN_FIELD_WORK),
   requireTicketAccess,
   transition('on_site')
+);
+
+router.post(
+  '/:id/dispatch/closeout',
+  requireRole(...CAN_FIELD_WORK),
+  requireTicketAccess,
+  submitCloseout
 );
 
 // Assignment accept / decline — technicians only

@@ -619,3 +619,53 @@ test('buildStorageKey refuses a mime it cannot name an extension for', () => {
   // The allowlist still works.
   assert.match(buildStorageKey(42, 'image/png'), /^dispatch\/42\/[0-9a-f-]{36}\.png$/);
 });
+
+test('validateCloseout requires work performed and a customer name', () => {
+  const { validateCloseout } = require('./utils/closeout');
+  assert.equal(validateCloseout({ customer_name: 'A' }).ok, false);
+  assert.equal(validateCloseout({ work_performed: '   ', customer_name: 'A' }).ok, false);
+  assert.equal(validateCloseout({ work_performed: 'Replaced PSU' }).ok, false);
+  assert.equal(validateCloseout({ work_performed: 'Replaced PSU', customer_name: 'A' }).ok, true);
+});
+
+test('validateCloseout coerces and bounds part quantities', () => {
+  const { validateCloseout } = require('./utils/closeout');
+  const base = { work_performed: 'x', customer_name: 'A' };
+  const ok = validateCloseout({ ...base, parts: [{ part_name: 'PSU', quantity: '2' }] });
+  assert.equal(ok.ok, true);
+  assert.strictEqual(ok.value.parts[0].quantity, 2);
+  assert.equal(ok.value.parts[0].unit, 'ea');
+  for (const q of [0, -1, 'abc', null, undefined, '', 1e8]) {
+    assert.equal(
+      validateCloseout({ ...base, parts: [{ part_name: 'PSU', quantity: q }] }).ok,
+      false,
+      `quantity ${JSON.stringify(q)} must be rejected`
+    );
+  }
+  assert.equal(validateCloseout({ ...base, parts: [{ quantity: 1 }] }).ok, false); // no name
+  assert.equal(validateCloseout({ ...base, parts: 'not-an-array' }).ok, false);
+  assert.equal(validateCloseout({ ...base, parts: [] }).ok, true); // parts are optional
+});
+
+test('decodeSignature accepts only a PNG data URL within the size cap', () => {
+  const { decodeSignature } = require('./utils/closeout');
+  const png = `data:image/png;base64,${Buffer.from('fake-png-bytes').toString('base64')}`;
+  const good = decodeSignature(png);
+  assert.equal(good.ok, true);
+  assert.equal(good.mime, 'image/png');
+  assert.ok(Buffer.isBuffer(good.buffer));
+  for (const bad of [
+    'data:text/html;base64,PHNjcmlwdD4=',
+    'data:image/svg+xml;base64,PHN2Zz4=',
+    'not-a-data-url',
+    'data:image/png;base64,!!!not-base64!!!',
+    'data:image/png;base64,QUJD*REVG', // Buffer.from would silently truncate this
+    '',
+    null,
+  ]) {
+    assert.equal(decodeSignature(bad).ok, false, `${bad} must be rejected`);
+  }
+  // Over the 1 MB decoded cap.
+  const huge = `data:image/png;base64,${Buffer.alloc(1048577).toString('base64')}`;
+  assert.equal(decodeSignature(huge).ok, false);
+});
