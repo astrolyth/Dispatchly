@@ -688,7 +688,7 @@ function SiteVisitToggle({ ticket }) {
   );
 }
 
-function DispatchPanel({ dispatch, isStaff }) {
+function DispatchPanel({ dispatch, isStaff, canViewFiles }) {
   if (!dispatch) return null;
   const rows = [
     { label: 'State', value: String(dispatch.state ?? '—').replace(/_/g, ' ') },
@@ -722,6 +722,85 @@ function DispatchPanel({ dispatch, isStaff }) {
           Estimate only: GPS was not verified
           {dispatch.distance_method ? ` (${dispatch.distance_method})` : ''}.
         </p>
+      )}
+      {isStaff && dispatch.work_performed && (
+        <div className="space-y-2 border-t border-gray-100 pt-3">
+          <h3 className="text-sm font-semibold text-gray-700">Closeout</h3>
+          {[
+            ['Work performed', dispatch.work_performed],
+            ['Root cause', dispatch.root_cause],
+            ['Recommendations', dispatch.recommendations],
+            [
+              'Follow-up',
+              dispatch.follow_up_required ? dispatch.follow_up_notes || 'Required' : null,
+            ],
+          ]
+            .filter(([, v]) => v)
+            .map(([label, v]) => (
+              <div key={label}>
+                <p className="text-xs text-gray-500">{label}</p>
+                <p className="text-sm text-gray-800 whitespace-pre-wrap">{v}</p>
+              </div>
+            ))}
+          {(dispatch.parts ?? []).length > 0 && (
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="text-left text-gray-500">
+                  <th className="py-1">Part</th>
+                  <th className="py-1">Number</th>
+                  <th className="py-1 text-right">Qty</th>
+                </tr>
+              </thead>
+              <tbody>
+                {dispatch.parts.map((p) => (
+                  <tr key={p.id} className="border-t border-gray-50">
+                    <td className="py-1">{p.part_name}</td>
+                    <td className="py-1">{p.part_number || '—'}</td>
+                    <td className="py-1 text-right">
+                      {Number(p.quantity)} {p.unit}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {canViewFiles && (
+            <>
+              <div className="flex flex-wrap gap-2">
+                {(dispatch.attachments ?? [])
+                  .filter((a) => a.kind === 'photo')
+                  .map((a) => (
+                    <a
+                      key={a.id}
+                      href={`/api/dispatch/attachments/${a.id}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <img
+                        src={`/api/dispatch/attachments/${a.id}`}
+                        alt={a.caption || 'Site photo'}
+                        className="w-20 h-20 object-cover rounded border border-gray-200"
+                      />
+                    </a>
+                  ))}
+              </div>
+              {(dispatch.attachments ?? [])
+                .filter((a) => a.kind === 'signature')
+                .map((a) => (
+                  <div key={a.id}>
+                    <img
+                      src={`/api/dispatch/attachments/${a.id}`}
+                      alt="Customer signature"
+                      className="h-20 bg-white border border-gray-200 rounded"
+                    />
+                  </div>
+                ))}
+            </>
+          )}
+          {dispatch.customer_name && (
+            <p className="text-xs text-gray-500">Signed by {dispatch.customer_name}</p>
+          )}
+        </div>
       )}
     </div>
   );
@@ -1014,7 +1093,14 @@ export function TicketDetailPage() {
 
           {/* Site visit toggle (dispatchers, matching who may PATCH it) + read-only dispatch panel */}
           {CAN_DISPATCH.includes(role) && <SiteVisitToggle ticket={ticket} />}
-          <DispatchPanel dispatch={dispatch} isStaff={isStaff} />
+          <DispatchPanel
+            dispatch={dispatch}
+            isStaff={isStaff}
+            canViewFiles={
+              ['admin', 'manager', 'agent'].includes(role) ||
+              (isStaff && dispatch?.technician_user_id === user?.userId)
+            }
+          />
 
           {/* SLA card */}
           {!isResolved && ticket.sla && (

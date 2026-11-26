@@ -14,6 +14,7 @@ import { KbArticlePage, kbArticleLoader } from './pages/KbArticlePage';
 import { KbPage, kbLoader } from './pages/KbPage';
 import LoginPage, { loginAction } from './pages/LoginPage';
 import { NewTicketPage, newTicketAction } from './pages/NewTicketPage';
+import MileageReportPage, { mileageLoader } from './pages/MileageReportPage';
 import OnCallPage, { onCallAction, onCallLoader } from './pages/OnCallPage';
 import ProblemDetailPage, {
   problemDetailAction,
@@ -145,6 +146,7 @@ const router = createBrowserRouter([
         loader: dispatchBoardLoader,
         action: dispatchBoardAction,
       },
+      { path: 'dispatch/mileage', element: <MileageReportPage />, loader: mileageLoader },
 
       // Technician field view
       { path: 'field', element: <FieldJobsPage />, loader: fieldJobsLoader },
