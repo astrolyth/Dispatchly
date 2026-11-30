@@ -1053,7 +1053,9 @@ test('the backfill passes a client, so the cache and engine are actually reached
       'cache SELECT never ran'
     );
     const up = log.find((l) => /SET travel_km/.test(l.sql || ''));
-    assert.deepEqual(up.params, [2.5, 'valhalla', 9]);
+    // km, method, id, then the snapshot the row was judged against, then the engine's ETA.
+    assert.deepEqual(up.params, [2.5, 'valhalla', 9, null, undefined, '1.00', null, 5]);
+    assert.match(up.sql, /travel_route_minutes = \$8/);
     assert.ok(log.some((l) => l.released));
   } finally {
     delete process.env.VALHALLA_URL;
@@ -1224,6 +1226,94 @@ test('the upgrade UPDATE only lands on a leg still labelled haversine', async ()
     assert.match(
       log.find((l) => /SET travel_km/.test(l.sql || '')).sql,
       /AND travel_method = 'haversine'/
+    );
+  } finally {
+    delete process.env.VALHALLA_URL;
+  }
+});
+
+// A pool that honours an UPDATE's snapshot guard the way Postgres would, so "the write did not
+// land" is observable with no database. `live` is the row as it stands now; `queued` is what the
+// pass snapshotted. Mutating `live` from `onStamps` reproduces a re-dispatch mid-pass.
+const SNAPSHOT_COLS = ['prev_ticket_id', 'technician_user_id', 'straight_km', 'chain_straight_km'];
+function fakeGuardedPool(queued, live, stamps, onStamps) {
+  const applied = [];
+  const client = {
+    query: async (sql, params) => {
+      if (/FROM dispatch_stamps/.test(sql)) {
+        onStamps();
+        return { rows: stamps };
+      }
+      if (/FROM ticket_dispatch/.test(sql)) return { rows: [queued] };
+      if (/^\s*UPDATE ticket_dispatch/.test(sql)) {
+        const ok = SNAPSHOT_COLS.every((col) => {
+          const m = new RegExp(`${col} IS NOT DISTINCT FROM \\$(\\d+)`).exec(sql);
+          return !m || String(params[m[1] - 1]) === String(live[col]);
+        });
+        if (ok) applied.push({ sql, params });
+        return { rows: [], rowCount: ok ? 1 : 0 };
+      }
+      return { rows: [] };
+    },
+    release: () => {},
+  };
+  return { applied, pool: { connect: async () => client } };
+}
+
+test('a re-dispatch mid-pass stops the backfill writing a cross-visit chain distance', async () => {
+  const { backfillRoadDistances } = require('./services/roadBackfill');
+  // The pass snapshots visit X behind P1 under technician 1, baseline 8 km.
+  const queued = {
+    id: 9,
+    ticket_id: 1,
+    prev_ticket_id: 2,
+    technician_user_id: 1,
+    road_distance_attempts: 0,
+    travel_method: 'valhalla',
+    travel_km: '1.00',
+    straight_km: '1.00',
+    chain_method: 'haversine',
+    chain_km: '8.00',
+    chain_straight_km: '8.00',
+  };
+  // Meanwhile a dispatcher cancels and re-dispatches X: new previous job, new technician, new
+  // baseline — and chain_method back to 'haversine', so that guard alone would still match.
+  const live = { ...queued };
+  const stamps = [
+    {
+      ticket_id: 2,
+      user_id: 1,
+      kind: 'arrive',
+      lat: '43.38',
+      lng: '-79.38',
+      captured_at: '2026-01-01T09:00:00Z',
+    },
+    {
+      ticket_id: 1,
+      user_id: 1,
+      kind: 'depart',
+      lat: '43.65',
+      lng: '-79.38',
+      captured_at: '2026-01-01T09:40:00Z',
+    },
+  ];
+  const { applied, pool } = fakeGuardedPool(queued, live, stamps, () => {
+    live.prev_ticket_id = 9;
+    live.technician_user_id = 2;
+    live.chain_km = '30.00';
+    live.chain_straight_km = '30.00';
+  });
+  process.env.VALHALLA_URL = 'http://engine.invalid';
+  try {
+    // 35 km for an unrelated pair, which clears the STALE 8 km baseline.
+    await backfillRoadDistances({
+      pool,
+      fetchImpl: okFetch({ sources_to_targets: [[{ distance: 35, time: 2400 }]] }),
+    });
+    assert.deepEqual(
+      applied.map((a) => a.sql.replace(/\s+/g, ' ').slice(0, 40)),
+      [],
+      'the backfill wrote to a row that had been re-dispatched since it was queued'
     );
   } finally {
     delete process.env.VALHALLA_URL;

@@ -3,9 +3,25 @@ const { roadDistanceKm } = require('./distance');
 const { ROAD_DISTANCE_MAX_ATTEMPTS } = require('../config/constants');
 
 const LEGS = {
-  travel: { km: 'travel_km', method: 'travel_method', straight: 'straight_km' },
+  travel: {
+    km: 'travel_km',
+    method: 'travel_method',
+    straight: 'straight_km',
+    routeMinutes: 'travel_route_minutes',
+  },
   chain: { km: 'chain_km', method: 'chain_method', straight: 'chain_straight_km' },
 };
+
+// This is the only mileage writer that takes no row lock, and its `_method = 'haversine'` guard is
+// RESTORED by a legal cancel-and-re-dispatch. Such a re-dispatch also replaces the endpoints and the
+// baseline the pass judged the row against, so every write is additionally conditioned on the row
+// still being the visit that was queued — in the UPDATE itself, which is atomic, rather than by a
+// re-read (a bare SELECT ... FOR UPDATE outside a transaction holds nothing). A row that moved on is
+// left untouched, uncounted, for the next tick to re-read.
+const SNAPSHOT_COLS = ['prev_ticket_id', 'technician_user_id', 'straight_km', 'chain_straight_km'];
+const snapshotGuard = (firstParam) =>
+  SNAPSHOT_COLS.map((c, i) => `AND ${c} IS NOT DISTINCT FROM $${firstParam + i}`).join('\n  ');
+const snapshotOf = (row) => SNAPSHOT_COLS.map((c) => row[c]);
 
 // Which legs of a queue row still need upgrading. Each leg is judged on its own label, so a row
 // with one leg already upgraded is still picked up for the other.
@@ -59,6 +75,16 @@ async function legEndpoints(client, row, leg) {
   return [num(prev), num(depart)];
 }
 
+// An attempt is only ever counted against the row the pass actually judged (see SNAPSHOT_COLS).
+async function bumpAttempt(client, row) {
+  await client.query(
+    `UPDATE ticket_dispatch SET road_distance_attempts = road_distance_attempts + 1,
+       road_distance_tried_at = NOW() WHERE id = $1
+  ${snapshotGuard(2)}`,
+    [row.id, ...snapshotOf(row)]
+  );
+}
+
 // Returns 'unreachable' when the engine gave no answer: the caller stops the pass and counts nothing.
 async function upgradeRow(client, row, fetchImpl) {
   let failed = false;
@@ -75,18 +101,23 @@ async function upgradeRow(client, row, fetchImpl) {
       continue;
     }
     const c = LEGS[leg];
-    await client.query(
-      `UPDATE ticket_dispatch SET ${c.km} = $1, ${c.method} = $2 WHERE id = $3 AND ${c.method} = 'haversine'`,
-      [road.km, road.method, row.id]
+    const params = [road.km, road.method, row.id, ...snapshotOf(row)];
+    let set = `${c.km} = $1, ${c.method} = $2`;
+    // The engine's ESTIMATE of the drive, beside the measured travel_minutes (spec §5).
+    if (c.routeMinutes && road.minutes != null) {
+      params.push(road.minutes);
+      set += `, ${c.routeMinutes} = $${params.length}`;
+    }
+    const { rowCount } = await client.query(
+      `UPDATE ticket_dispatch SET ${set} WHERE id = $3 AND ${c.method} = 'haversine'
+  ${snapshotGuard(4)}`,
+      params
     );
+    // The row is no longer the visit this pass measured: leave it entirely alone, including its
+    // attempt counter, or a re-dispatch mid-pass would strand the leg at 'haversine' after three.
+    if (rowCount === 0) return 'stale';
   }
-  if (failed) {
-    await client.query(
-      `UPDATE ticket_dispatch SET road_distance_attempts = road_distance_attempts + 1,
-         road_distance_tried_at = NOW() WHERE id = $1`,
-      [row.id]
-    );
-  }
+  if (failed) await bumpAttempt(client, row);
 }
 
 let running = false;
@@ -110,17 +141,12 @@ async function runPass(pool, fetchImpl) {
     const { rows } = await client.query(QUEUE_SQL, [ROAD_DISTANCE_MAX_ATTEMPTS]);
     for (const row of rows) {
       try {
-        if ((await upgradeRow(client, row, fetchImpl)) === 'unreachable') break;
-        done++;
+        const outcome = await upgradeRow(client, row, fetchImpl);
+        if (outcome === 'unreachable') break;
+        if (outcome !== 'stale') done++;
       } catch (err) {
         console.error(`[RoadBackfill] ticket #${row.ticket_id}:`, err.message);
-        await client
-          .query(
-            `UPDATE ticket_dispatch SET road_distance_attempts = road_distance_attempts + 1,
-               road_distance_tried_at = NOW() WHERE id = $1`,
-            [row.id]
-          )
-          .catch(() => {});
+        await bumpAttempt(client, row).catch(() => {});
       }
     }
   } finally {
