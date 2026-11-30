@@ -282,7 +282,7 @@ const cancelDispatch = async (req, res, next) => {
            travel_km = NULL, travel_minutes = NULL, prev_ticket_id = NULL, chain_km = NULL,
            straight_km = NULL, travel_method = NULL, chain_method = NULL,
            travel_route_minutes = NULL, chain_straight_km = NULL, road_distance_attempts = 0,
-           road_distance_tried_at = NULL,
+           road_distance_tried_at = NULL, distance_verified = TRUE,
            work_performed = NULL, root_cause = NULL, recommendations = NULL,
            follow_up_required = FALSE, follow_up_notes = NULL, customer_name = NULL,
            customer_signed_at = NULL, closeout_by_user_id = NULL,

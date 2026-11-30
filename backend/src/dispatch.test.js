@@ -468,7 +468,36 @@ const fs = require('node:fs');
 const path = require('node:path');
 const readSrc = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
 
-test('every per-visit ticket_dispatch column is reset by the re-dispatch ON CONFLICT', () => {
+// The two handlers that abandon a visit. A column either handler forgets is a value the next visit
+// inherits, so a future migration's new per-visit column must be added to one of these KEPT lists
+// deliberately, not by default.
+const CLEAN_SLATE = {
+  // Identity and birth record are the only columns a revive keeps.
+  createDispatch: {
+    kept: ['id', 'ticket_id', 'created_at'],
+    block: /ON CONFLICT \(ticket_id\) DO UPDATE([\s\S]*?)RETURNING \*/,
+  },
+  // A cancel keeps identity, who was sent and when, and the timeline, as a record of what happened;
+  // everything derived from the visit goes, because a cancelled visit makes no claim.
+  cancelDispatch: {
+    kept: [
+      'id',
+      'ticket_id',
+      'created_at',
+      'technician_user_id',
+      'scheduled_for',
+      'dispatched_at',
+      'dispatched_by_user_id',
+      'en_route_at',
+      'on_site_at',
+      'work_complete_at',
+      'closed_at',
+    ],
+    block: /UPDATE ticket_dispatch SET (state = \$1[\s\S]*?)RETURNING \*/,
+  },
+};
+
+test('every per-visit ticket_dispatch column is reset by both re-dispatch and cancel', () => {
   const migration = readSrc('migrations/023_dispatch_core.js');
   const controller = readSrc('src/controllers/dispatchController.js');
 
@@ -502,18 +531,17 @@ test('every per-visit ticket_dispatch column is reset by the re-dispatch ON CONF
   }
   assert.ok(columns.length > 20, `scrape found only ${columns.length} columns`);
 
-  // Identity and birth record are the only columns a revive keeps.
-  const KEPT = new Set(['id', 'ticket_id', 'created_at']);
-  const reset = controller.match(/ON CONFLICT \(ticket_id\) DO UPDATE([\s\S]*?)RETURNING \*/);
-  assert.ok(reset, "could not find createDispatch's ON CONFLICT DO UPDATE block");
-
-  // The whole COALESCE(...) mileage scheme assumes a revived row starts blank.
-  for (const col of columns) {
-    if (KEPT.has(col)) continue;
-    assert.ok(
-      new RegExp(`\\b${col}\\s*=`).test(reset[1]),
-      `ticket_dispatch.${col} is never reset by createDispatch's ON CONFLICT DO UPDATE SET — a revived dispatch would inherit the cancelled visit's value`
-    );
+  // The whole COALESCE(...) mileage scheme assumes an abandoned visit's row goes back to blank.
+  for (const [handler, { kept, block }] of Object.entries(CLEAN_SLATE)) {
+    const reset = controller.match(block);
+    assert.ok(reset, `could not find ${handler}'s UPDATE SET block`);
+    for (const col of columns) {
+      if (kept.includes(col)) continue;
+      assert.ok(
+        new RegExp(`\\b${col}\\s*=`).test(reset[1]),
+        `ticket_dispatch.${col} is never reset by ${handler} — the next visit on this ticket would inherit the abandoned visit's value`
+      );
+    }
   }
 });
 
