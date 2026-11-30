@@ -486,13 +486,17 @@ test('every per-visit ticket_dispatch column is reset by the re-dispatch ON CONF
     .filter((f) => /^\d+_/.test(f) && parseInt(f, 10) > 23);
   for (const f of later) {
     const up = readSrc(`migrations/${f}`).split('exports.down')[0];
-    for (const alter of up.matchAll(/ALTER TABLE ticket_dispatch\b([\s\S]*?)`/g)) {
-      for (const m of alter[1].matchAll(/ADD COLUMN (?:IF NOT EXISTS )?([a-z_]+)/g))
-        columns.push(m[1]);
+    for (const alter of up.matchAll(/ALTER TABLE ticket_dispatch\b([\s\S]*?)`/gi)) {
+      for (const m of alter[1].matchAll(
+        /\bADD (?:COLUMN )?(?:IF NOT EXISTS )?(?!CONSTRAINT\b|CHECK\b|UNIQUE\b|PRIMARY\b|FOREIGN\b)([a-z_][a-z0-9_]*)/gi
+      ))
+        columns.push(m[1].toLowerCase());
     }
     // A column a later migration drops is no longer a column to reset.
-    for (const m of up.matchAll(/ALTER TABLE ticket_dispatch DROP COLUMN ([a-z_]+)/g)) {
-      const i = columns.indexOf(m[1]);
+    for (const m of up.matchAll(
+      /ALTER TABLE ticket_dispatch DROP (?:COLUMN )?([a-z_][a-z0-9_]*)/gi
+    )) {
+      const i = columns.indexOf(m[1].toLowerCase());
       if (i >= 0) columns.splice(i, 1);
     }
   }
@@ -854,4 +858,78 @@ test('roadDistanceKm returns a null km when either point is missing', async () =
     minutes: null,
     method: 'haversine',
   });
+});
+
+test('roadDistanceKm never caches or returns an implausible engine answer', async () => {
+  const { roadDistanceKm } = require('./services/distance');
+  process.env.VALHALLA_URL = 'http://engine.invalid';
+  try {
+    // negative, and a "road" far shorter than the ~450 km straight line
+    for (const distance of [-3, 0, 200]) {
+      const writes = [];
+      const client = {
+        query: async (sql) => {
+          if (/INSERT/.test(sql)) writes.push(sql);
+          return { rows: [] };
+        },
+      };
+      const body = { sources_to_targets: [[{ distance, time: 600 }]] };
+      const r = await roadDistanceKm(A, B, { client, fetchImpl: okFetch(body) });
+      assert.equal(r.method, 'haversine', `distance ${distance}`);
+      assert.equal(writes.length, 0, `distance ${distance} was cached`);
+    }
+  } finally {
+    delete process.env.VALHALLA_URL;
+  }
+});
+
+test('the engine is asked about the rounded grid cell, so the cache is a pure function of its key', async () => {
+  const { roadDistanceKm } = require('./services/distance');
+  process.env.VALHALLA_URL = 'http://engine.invalid';
+  let sent;
+  const fetchImpl = async (_u, init) => {
+    sent = JSON.parse(init.body);
+    return { ok: true, status: 200, json: async () => engineBody };
+  };
+  try {
+    await roadDistanceKm({ lat: 43.653249, lng: -79.383249 }, B, {
+      client: { query: async () => ({ rows: [] }) },
+      fetchImpl,
+    });
+    assert.deepEqual(sent.sources[0], { lat: 43.6532, lon: -79.3832 });
+  } finally {
+    delete process.env.VALHALLA_URL;
+  }
+});
+
+test('queryEngine rejects a negative distance and a response whose units are not kilometres', async () => {
+  const { queryEngine } = require('./services/roadDistance');
+  process.env.VALHALLA_URL = 'http://engine.invalid';
+  const cell = { distance: 10, time: 600 };
+  try {
+    assert.equal(
+      await queryEngine(A, B, {
+        fetchImpl: okFetch({ sources_to_targets: [[{ ...cell, distance: -1 }]] }),
+      }),
+      null
+    );
+    assert.equal(
+      await queryEngine(A, B, {
+        fetchImpl: okFetch({ units: 'miles', sources_to_targets: [[cell]] }),
+      }),
+      null
+    );
+    assert.deepEqual(
+      await queryEngine(A, B, {
+        fetchImpl: okFetch({ units: 'kilometers', sources_to_targets: [[cell]] }),
+      }),
+      { km: 10, minutes: 10 }
+    );
+    assert.deepEqual(
+      await queryEngine(A, B, { fetchImpl: okFetch({ sources_to_targets: [[cell]] }) }),
+      { km: 10, minutes: 10 }
+    );
+  } finally {
+    delete process.env.VALHALLA_URL;
+  }
 });

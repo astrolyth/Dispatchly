@@ -31,8 +31,11 @@ async function queryEngine(
       signal: ctl.signal,
     });
     if (!res.ok) return null;
-    const cell = (await res.json())?.sources_to_targets?.[0]?.[0];
-    if (!Number.isFinite(cell?.distance)) return null;
+    const body = await res.json();
+    // A present-but-wrong unit is a 1.609x error no stub would catch; an absent one is tolerated.
+    if (body?.units != null && !['kilometers', 'km'].includes(body.units)) return null;
+    const cell = body?.sources_to_targets?.[0]?.[0];
+    if (!Number.isFinite(cell?.distance) || cell.distance < 0) return null;
     const minutes = Number.isFinite(cell.time) ? Math.round(cell.time / 60) : null;
     return { km: Math.round(cell.distance * 100) / 100, minutes };
   } catch {

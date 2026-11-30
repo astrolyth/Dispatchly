@@ -58,8 +58,15 @@ async function roadDistanceKm(a, b, { client, fetchImpl } = {}) {
   );
   if (rows[0]) return { km: Number(rows[0].km), minutes: rows[0].minutes, method: rows[0].engine };
 
-  const hit = await queryEngine(a, b, { fetchImpl });
-  if (!hit) return straight;
+  // Ask about the rounded cell, not the raw fix, so the cached value is a pure function of its key.
+  const [fromLat, fromLng, toLat, toLng] = key;
+  const hit = await queryEngine(
+    { lat: fromLat, lng: fromLng },
+    { lat: toLat, lng: toLng },
+    { fetchImpl }
+  );
+  // A road shorter than the great circle is impossible (1% tolerance for snapping); never cache it.
+  if (!hit || hit.km < straight.km * 0.99) return straight;
   await client.query(
     `INSERT INTO road_distance_cache (from_lat, from_lng, to_lat, to_lng, km, minutes, engine)
      VALUES ($1, $2, $3, $4, $5, $6, 'valhalla') ON CONFLICT DO NOTHING`,
