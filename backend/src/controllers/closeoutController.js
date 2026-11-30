@@ -414,7 +414,10 @@ const isoDay = (v) => {
  * Per-technician mileage. Counts work_complete AND closed visits (both are "work done"),
  * never cancelled/scheduled/en_route/on_site. Technicians with no visits in range are absent.
  * Totals are summed in SQL; NUMERIC arrives as a string, so they are passed through as strings.
- * `verified_*` vs `unverified_*` keeps GPS-refused / straight-line fallback km out of the signed-off figure.
+ * `verified_*` vs `unverified_*` splits on distance_verified, which is purely about GPS quality
+ * (a refused or manually entered position anywhere in the visit): it says nothing about HOW the
+ * kilometres were measured. Straight-line and road-distance km are summed together, and the report
+ * shows no travel_method / chain_method breakdown.
  */
 const getMileageReport = async (req, res, next) => {
   try {

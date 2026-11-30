@@ -50,7 +50,10 @@ exports.down = async (client) => {
       ADD CONSTRAINT ticket_dispatch_distance_method_check
         CHECK (distance_method = ANY (ARRAY['osrm','pgrouting','haversine']))
   `);
-  // valhalla is new in this migration and has no pre-026 equivalent; map it to haversine
+  // Pre-026 there was ONE method column, and Phase 1 only ever wrote it for the travel leg, so the
+  // travel label is the one that maps back. chain_method is DROPPED, not merged: rolling back loses
+  // which chain legs had been upgraded, and they would be re-measured if 026 is re-applied.
+  // valhalla is new in this migration and has no pre-026 equivalent; map it to haversine.
   await client.query(
     `UPDATE ticket_dispatch SET distance_method = CASE WHEN travel_method = 'valhalla' THEN 'haversine' ELSE travel_method END`
   );

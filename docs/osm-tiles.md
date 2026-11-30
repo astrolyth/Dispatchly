@@ -61,9 +61,10 @@ The first operator to run the build must fill these in from their own run.
 
 ## Extracts
 
-From Geofabrik (https://download.geofabrik.de/north-america/canada.html), one per province:
+From Geofabrik (https://download.geofabrik.de/north-america/canada.html), one per province. Sizes
+**as read from that page on 2026-11-30**; they grow every month, so re-check before planning disk:
 
-| Extract | `.osm.pbf` |
+| Extract | `.osm.pbf` (2026-11-30) |
 |---|---|
 | Prince Edward Island | 10.3 MB |
 | Ontario | 866 MB |
@@ -132,3 +133,10 @@ error does.
   `chain_method` from `haversine` to `valhalla` gradually, so figures change over hours or days, not at once.
   A route shorter than its straight-line baseline is rejected and left unchanged with its attempt counter incremented.
 - Spot-check an upgraded row against a map. If kilometres are 1.609x too large or small, stop: it is the units error in section 3.
+- **The mileage report shows no method breakdown.** Its `verified_*` / `unverified_*` split is about
+  GPS quality only, so a dispatcher reading it cannot tell which kilometres are still straight-line
+  and which have been upgraded. To see that, query `travel_method` / `chain_method` directly:
+  ```sql
+  SELECT travel_method, chain_method, count(*) FROM ticket_dispatch
+  WHERE state IN ('work_complete','closed') GROUP BY 1, 2;
+  ```
