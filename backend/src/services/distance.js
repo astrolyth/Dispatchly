@@ -70,9 +70,12 @@ async function roadDistanceKm(a, b, { client, fetchImpl } = {}) {
   // A road shorter than the great circle of the SAME rounded cell is impossible (1% for snapping); never cache it.
   if (hit.km < haversineKm({ lat: fromLat, lng: fromLng }, { lat: toLat, lng: toLng }) * 0.99)
     return straight;
+  // data_vintage is "the day the engine answered this", which is the only lever an operator has
+  // after a tile refresh: without it the documented `DELETE ... WHERE data_vintage < <date>` is a
+  // no-op and the old extract's answers are served forever.
   await client.query(
-    `INSERT INTO road_distance_cache (from_lat, from_lng, to_lat, to_lng, km, minutes, engine)
-     VALUES ($1, $2, $3, $4, $5, $6, 'valhalla') ON CONFLICT DO NOTHING`,
+    `INSERT INTO road_distance_cache (from_lat, from_lng, to_lat, to_lng, km, minutes, engine, data_vintage)
+     VALUES ($1, $2, $3, $4, $5, $6, 'valhalla', CURRENT_DATE) ON CONFLICT DO NOTHING`,
     [...key, hit.km, hit.minutes]
   );
   return { ...hit, method: 'valhalla' };

@@ -104,6 +104,14 @@ reach) and restart the backend.
 2. Build tiles there as above.
 3. `docker compose -f docker-compose.valhalla.yml down`, swap the directory into `valhalla_data`, `up -d`.
 4. Re-run checklist item (a) on one known pair.
+5. **Clear the cache of answers from the old extract**, or the new tiles will never be consulted for
+   a pair already cached (the cache is checked before the engine, and nothing expires it):
+   ```sql
+   DELETE FROM road_distance_cache WHERE data_vintage < '2026-11-30'; -- the refresh date
+   ```
+   Already-upgraded legs are **not** re-measured: deleting cache rows only affects legs the backfill
+   has yet to reach. `data_vintage` is the day the engine answered, not the extract's own date, so
+   use the day you did the refresh.
 
 ## Adding a region
 Add its `.pbf` to `valhalla_data`, rebuild the tiles so they cover both regions, restart. Rows that
