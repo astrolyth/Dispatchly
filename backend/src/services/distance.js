@@ -1,4 +1,5 @@
-// roadDistanceKm is the seam where a routing engine (OSRM) arrives in Phase 3.
+// roadDistanceKm is the seam where the routing engine (Valhalla) sits: cache, then engine, then haversine.
+const { cacheKey, queryEngine } = require('./roadDistance');
 const { DISPATCH_LOOKBACK_HOURS } = require('../config/constants');
 const EARTH_RADIUS_KM = 6371.0088;
 const rad = (d) => (d * Math.PI) / 180;
@@ -43,8 +44,28 @@ function pickPreviousStamp(
   return best && PREVIOUS_KINDS.includes(best.kind) ? best : null;
 }
 
-async function roadDistanceKm(a, b) {
-  return { km: haversineKm(a, b), method: 'haversine' };
+// The engine is never on a technician's request path: only a caller that passes `client` (the
+// background pass) reaches the cache or engine. Two-argument callers get haversine, as in Phase 1.
+async function roadDistanceKm(a, b, { client, fetchImpl } = {}) {
+  const straight = { km: haversineKm(a, b), minutes: null, method: 'haversine' };
+  if (straight.km === null || !client || !process.env.VALHALLA_URL) return straight;
+
+  const key = cacheKey(a, b);
+  const { rows } = await client.query(
+    `SELECT km, minutes, engine FROM road_distance_cache
+     WHERE from_lat = $1 AND from_lng = $2 AND to_lat = $3 AND to_lng = $4`,
+    key
+  );
+  if (rows[0]) return { km: Number(rows[0].km), minutes: rows[0].minutes, method: rows[0].engine };
+
+  const hit = await queryEngine(a, b, { fetchImpl });
+  if (!hit) return straight;
+  await client.query(
+    `INSERT INTO road_distance_cache (from_lat, from_lng, to_lat, to_lng, km, minutes, engine)
+     VALUES ($1, $2, $3, $4, $5, $6, 'valhalla') ON CONFLICT DO NOTHING`,
+    [...key, hit.km, hit.minutes]
+  );
+  return { ...hit, method: 'valhalla' };
 }
 
 module.exports = { haversineKm, pickPreviousStamp, roadDistanceKm, PREVIOUS_KINDS };

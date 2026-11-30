@@ -513,18 +513,27 @@ test('every per-visit ticket_dispatch column is reset by the re-dispatch ON CONF
   }
 });
 
-test('the distance_method roadDistanceKm reports is permitted by the CHECK constraint', async () => {
-  const migration = readSrc('migrations/023_dispatch_core.js');
-  const check = migration.match(/distance_method\s+TEXT CHECK \(distance_method IN \(([^)]*)\)\)/);
-  assert.ok(check, 'could not find the distance_method CHECK constraint in migration 023');
-  const allowed = check[1].split(',').map((v) => v.trim().replace(/^'|'$/g, ''));
-
-  const { roadDistanceKm } = require('./services/distance');
-  const { method } = await roadDistanceKm({ lat: 43.65, lng: -79.38 }, { lat: 45.42, lng: -75.7 });
-  assert.ok(
-    allowed.includes(method),
-    `roadDistanceKm returns method '${method}', which the distance_method CHECK does not allow (${allowed.join(', ')}) — the insert would fail at runtime`
-  );
+test('the method roadDistanceKm can report is permitted by the travel_method and chain_method CHECKs', () => {
+  const migration = readSrc('migrations/026_road_distance.js');
+  const list = migration.match(/const METHODS = `([^`]*)`/);
+  assert.ok(list, 'could not find the METHODS allowlist in migration 026');
+  for (const col of ['travel_method', 'chain_method']) {
+    assert.ok(
+      new RegExp(`${col} TEXT CHECK \\(${col} IN \\(\\$\\{METHODS\\}\\)\\)`).test(migration),
+      `migration 026 no longer constrains ${col} with METHODS`
+    );
+  }
+  const allowed = list[1].split(',').map((v) => v.trim().replace(/^'|'$/g, ''));
+  // Every method the code can emit: the literals in distance.js and the engine's own.
+  const src = readSrc('src/services/distance.js') + readSrc('src/services/roadDistance.js');
+  const emitted = new Set([...src.matchAll(/method: '([a-z]+)'/g)].map((m) => m[1]));
+  assert.ok(emitted.has('haversine') && emitted.has('valhalla'), 'expected both methods in source');
+  for (const m of emitted) {
+    assert.ok(
+      allowed.includes(m),
+      `the code reports method '${m}', which the travel_method/chain_method CHECK does not allow (${allowed.join(', ')}) - the insert would fail at runtime`
+    );
+  }
 });
 
 test('both re-dispatch and cancel clear every per-visit table via clearVisitFiles', () => {
@@ -733,4 +742,116 @@ test('sniffMime identifies the allowlisted types and rejects a disguised file', 
   // An HTML file renamed to .png with a forged multipart mimetype.
   assert.equal(sniffMime(Buffer.from('<html><script>alert(1)</script>')), null);
   assert.equal(sniffMime(Buffer.alloc(0)), null);
+});
+
+// ---- Phase 3 Task 2: road distance cache + engine (pure; engine stubbed, no DB, no network) ----
+const A = { lat: 43.6532, lng: -79.3832 };
+const B = { lat: 45.4215, lng: -75.6972 };
+const okFetch = (body) => async () => ({ ok: true, status: 200, json: async () => body });
+const engineBody = { sources_to_targets: [[{ distance: 450.123, time: 16200 }]] };
+
+test('cacheKey rounds to 4dp so repeat visits to one site hit the cache', () => {
+  const { cacheKey } = require('./services/roadDistance');
+  const k = (lat) => cacheKey({ lat, lng: -79.3832 }, B);
+  assert.deepEqual(k(43.653201), k(43.653249));
+  assert.notDeepEqual(k(43.6532), k(43.654));
+});
+
+test('roadDistanceKm falls back to haversine when the engine is unreachable', async () => {
+  const { roadDistanceKm } = require('./services/distance');
+  process.env.VALHALLA_URL = 'http://engine.invalid';
+  try {
+    const failures = {
+      refused: async () => {
+        throw new TypeError('fetch failed');
+      },
+      timeout: async () => {
+        throw new DOMException('aborted', 'TimeoutError');
+      },
+      http500: async () => ({ ok: false, status: 500, json: async () => ({}) }),
+      badBody: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => {
+          throw new SyntaxError('Unexpected token <');
+        },
+      }),
+      wrongShape: okFetch({ sources_to_targets: [[{ distance: 'far' }]] }),
+    };
+    for (const [name, fetchImpl] of Object.entries(failures)) {
+      const r = await roadDistanceKm(A, B, {
+        client: { query: async () => ({ rows: [] }) },
+        fetchImpl,
+      });
+      assert.equal(r.method, 'haversine', name);
+      assert.ok(r.km > 0, name);
+    }
+  } finally {
+    delete process.env.VALHALLA_URL;
+  }
+});
+
+test('roadDistanceKm reports the engine method and minutes on success', async () => {
+  const { roadDistanceKm } = require('./services/distance');
+  process.env.VALHALLA_URL = 'http://engine.invalid';
+  const writes = [];
+  const client = {
+    query: async (sql, params) => {
+      if (/INSERT INTO road_distance_cache/.test(sql)) {
+        assert.match(sql, /ON CONFLICT DO NOTHING/);
+        writes.push(params);
+      }
+      return { rows: [] };
+    },
+  };
+  try {
+    const r = await roadDistanceKm(A, B, { client, fetchImpl: okFetch(engineBody) });
+    assert.deepEqual(r, { km: 450.12, minutes: 270, method: 'valhalla' });
+    assert.equal(writes.length, 1);
+  } finally {
+    delete process.env.VALHALLA_URL;
+  }
+});
+
+test('roadDistanceKm answers from the cache without calling the engine', async () => {
+  const { roadDistanceKm } = require('./services/distance');
+  process.env.VALHALLA_URL = 'http://engine.invalid';
+  const client = {
+    query: async () => ({ rows: [{ km: '12.30', minutes: 15, engine: 'valhalla' }] }),
+  };
+  const boom = async () => assert.fail('engine must not be called on a cache hit');
+  try {
+    const r = await roadDistanceKm(A, B, { client, fetchImpl: boom });
+    assert.deepEqual(r, { km: 12.3, minutes: 15, method: 'valhalla' });
+  } finally {
+    delete process.env.VALHALLA_URL;
+  }
+});
+
+test('roadDistanceKm with no engine configured or no client is haversine and touches no network', async () => {
+  const { roadDistanceKm } = require('./services/distance');
+  const boom = async () => assert.fail('network must not be touched');
+  const client = { query: async () => assert.fail('db must not be touched') };
+  delete process.env.VALHALLA_URL;
+  const unset = await roadDistanceKm(A, B, { client, fetchImpl: boom });
+  assert.equal(unset.method, 'haversine');
+  process.env.VALHALLA_URL = 'http://engine.invalid';
+  try {
+    // Two-argument callers (the request path) never reach the engine, even when one is configured.
+    const twoArg = await roadDistanceKm(A, B);
+    assert.equal(twoArg.method, 'haversine');
+    assert.equal(twoArg.minutes, null);
+  } finally {
+    delete process.env.VALHALLA_URL;
+  }
+});
+
+test('roadDistanceKm returns a null km when either point is missing', async () => {
+  const { roadDistanceKm } = require('./services/distance');
+  assert.deepEqual(await roadDistanceKm(null, B), { km: null, minutes: null, method: 'haversine' });
+  assert.deepEqual(await roadDistanceKm(A, { lat: null, lng: 1 }), {
+    km: null,
+    minutes: null,
+    method: 'haversine',
+  });
 });
