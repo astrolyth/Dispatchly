@@ -503,6 +503,7 @@ const transition = (action) => async (req, res, next) => {
       let straightKm = null;
       let prevTicketId = null;
       let chainKm = null;
+      let chainStraightKm = null;
       let chainMethod = null;
 
       if (action === 'on_site' && mine) {
@@ -540,6 +541,7 @@ const transition = (action) => async (req, res, next) => {
         if (prev) {
           prevTicketId = Number(prev.ticket_id);
           chainKm = haversineKm(prev, mine);
+          chainStraightKm = chainKm; // baseline the backfill checks an upgraded figure against
           chainMethod = 'haversine';
         }
       }
@@ -556,6 +558,7 @@ const transition = (action) => async (req, res, next) => {
            travel_minutes = COALESCE($3, travel_minutes),
            travel_method = COALESCE($4, travel_method),
            chain_method = COALESCE($11, chain_method),
+           chain_straight_km = COALESCE($12, chain_straight_km),
            straight_km = COALESCE($5, straight_km),
            prev_ticket_id = COALESCE($6, prev_ticket_id),
            chain_km = COALESCE($7, chain_km),
@@ -574,6 +577,7 @@ const transition = (action) => async (req, res, next) => {
           ticketId,
           userId,
           chainMethod,
+          chainStraightKm,
         ]
       );
 
