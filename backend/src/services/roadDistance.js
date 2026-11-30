@@ -7,8 +7,11 @@ function cacheKey(from, to) {
   return [from.lat, from.lng, to.lat, to.lng].map(round);
 }
 
-// Resolves null on every failure (refused, timeout, non-2xx, bad body) and never throws,
-// so callers need no try/catch to stay correct.
+// Never throws. Resolves { km, minutes } on success, NO_ROUTE when the engine answered with a 4xx
+// ("no route for this pair": permanent until the tiles change), and null for everything else
+// (refused, timeout, 5xx, bad body: the engine is down or broken, so transient).
+const NO_ROUTE = Object.freeze({ noRoute: true });
+
 async function queryEngine(
   from,
   to,
@@ -30,6 +33,8 @@ async function queryEngine(
       }),
       signal: ctl.signal,
     });
+    // 408/429 are the server asking us to retry, not a verdict on the pair.
+    if (res.status >= 400 && res.status < 500 && ![408, 429].includes(res.status)) return NO_ROUTE;
     if (!res.ok) return null;
     const body = await res.json();
     // A present-but-wrong unit is a 1.609x error no stub would catch; an absent one is tolerated.
@@ -45,4 +50,4 @@ async function queryEngine(
   }
 }
 
-module.exports = { cacheKey, queryEngine };
+module.exports = { cacheKey, queryEngine, NO_ROUTE };

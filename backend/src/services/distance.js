@@ -67,6 +67,8 @@ async function roadDistanceKm(a, b, { client, fetchImpl } = {}) {
   );
   // No answer at all is not the same as a wrong one: callers must not count an outage against a row.
   if (!hit) return { ...straight, unreachable: true };
+  // The engine answered and says this pair has no route: a plain fallback, which the backfill counts.
+  if (hit.noRoute) return straight;
   // A road shorter than the great circle of the SAME rounded cell is impossible (1% for snapping); never cache it.
   if (hit.km < haversineKm({ lat: fromLat, lng: fromLng }, { lat: toLat, lng: toLng }) * 0.99)
     return straight;

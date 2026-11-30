@@ -1168,6 +1168,80 @@ test('an unreachable engine does not cost an attempt and stops the pass', async 
   }
 });
 
+function twoRowPool() {
+  const log = [];
+  const rows = [bfRow, { ...bfRow, id: 10 }];
+  const client = {
+    query: async (sql, params) => {
+      log.push({ sql, params });
+      if (/FROM ticket_dispatch/.test(sql)) return { rows };
+      if (/FROM dispatch_stamps/.test(sql)) return { rows: bfStamps };
+      return { rows: [], rowCount: 1 };
+    },
+    release: () => {},
+  };
+  return { log, pool: { connect: async () => client } };
+}
+const bumpedIds = (log) =>
+  log.filter((l) => /road_distance_attempts \+ 1/.test(l.sql || '')).map((l) => l.params[0]);
+
+test('an engine 400 (no route for this pair) costs an attempt and the pass moves on', async () => {
+  const { backfillRoadDistances } = require('./services/roadBackfill');
+  const { log, pool } = twoRowPool();
+  process.env.VALHALLA_URL = 'http://engine.invalid';
+  let calls = 0;
+  const fetchImpl = async () =>
+    ++calls === 1
+      ? {
+          ok: false,
+          status: 400,
+          json: async () => ({ error_code: 171, error: 'No suitable edges' }),
+        }
+      : {
+          ok: true,
+          status: 200,
+          json: async () => ({ sources_to_targets: [[{ distance: 2.5, time: 300 }]] }),
+        };
+  try {
+    await backfillRoadDistances({ pool, fetchImpl });
+    assert.deepEqual(bumpedIds(log), [9]);
+    assert.ok(
+      log.some((l) => /SET travel_km/.test(l.sql || '') && l.params[2] === 10),
+      'the row behind the unroutable one was never processed'
+    );
+  } finally {
+    delete process.env.VALHALLA_URL;
+  }
+});
+
+test('a refused connection, a timeout and a 5xx each cost no attempt and stop the pass', async () => {
+  const { backfillRoadDistances } = require('./services/roadBackfill');
+  const failures = {
+    refused: async () => {
+      throw new TypeError('fetch failed');
+    },
+    timeout: async () => {
+      throw new DOMException('aborted', 'TimeoutError');
+    },
+    http503: async () => ({ ok: false, status: 503, json: async () => ({}) }),
+  };
+  process.env.VALHALLA_URL = 'http://engine.invalid';
+  try {
+    for (const [name, fetchImpl] of Object.entries(failures)) {
+      const { log, pool } = twoRowPool();
+      let calls = 0;
+      await backfillRoadDistances({
+        pool,
+        fetchImpl: (...a) => (calls++, fetchImpl(...a)),
+      });
+      assert.deepEqual(bumpedIds(log), [], name);
+      assert.equal(calls, 1, `${name}: pass should stop after the first row`);
+    }
+  } finally {
+    delete process.env.VALHALLA_URL;
+  }
+});
+
 test("the chain leg starts from the same technician's stamp, not another's", async () => {
   const { backfillRoadDistances } = require('./services/roadBackfill');
   const row = {
