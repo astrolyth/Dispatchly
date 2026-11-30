@@ -32,32 +32,41 @@ test stubs the engine, so CI cannot catch a mistake. **A units error would silen
 upgraded distance by 1.609 with a green test suite.** Before trusting any upgraded figure, with the
 engine running, verify and tick:
 
-- [ ] (a) A known city pair's kilometres match a map, and the reply's `units` field says kilometers.
-- [ ] (b) `time` is in **seconds**, not minutes (the client divides by 60).
-- [ ] (c) The field names are `lon` (not `lng`) in the request and `sources_to_targets` in the reply.
-- [ ] (d) The shape of an **unreachable** route's cell (client expects a non-finite or missing
-      `distance` and returns null; confirm that is what the engine sends, not e.g. `0`).
-- [ ] (e) The engine accepts a **POST body** on `/sources_to_targets` (client POSTs JSON), or
-      requires a `?json=` query string, in which case the client needs changing.
+- [x] (a) A known city pair's kilometres match a map, and the reply's `units` field says kilometers.
+      **Verified 2026-11-30 against PEI tiles:** Charlottetown to Summerside = 61.343 km, time 3083 s
+      (~60 km by map, so the units are right).
+- [x] (b) `time` is in **seconds**, not minutes (the client divides by 60). **Verified 2026-11-30 against PEI tiles** (3083 s for 61.343 km).
+- [x] (c) The field names are `lon` (not `lng`) in the request and `sources_to_targets` in the reply. **Verified 2026-11-30 against PEI tiles.**
+- [x] (d) The shape of an **unreachable** route. **Not** a null distance: the engine answers
+      **HTTP 400 with an `error_code`**: 154 ("Path distance exceeds the max distance limit: 400000 meters")
+      for a target outside the built tiles, 171 ("No suitable edges near location") for a target
+      with no road nearby. The client treats a 4xx as "no route for this pair": it **consumes an
+      attempt** and the pass moves on, so the row retires at the ceiling instead of stalling the
+      queue. Only a refused connection, a timeout or a 5xx stops the pass without counting.
+- [x] (e) The engine accepts a **POST body** on `/sources_to_targets`. **Verified 2026-11-30 against PEI tiles.**
+
+The image name and its `use_tiles_ignore_pbf` / `force_rebuild` variables were **confirmed working**
+on this run (2026-11-30).
 
 Example probe (Toronto to Ottawa, roughly 400 km by road; check against a map):
 
     curl -s localhost:8002/sources_to_targets -H 'content-type: application/json' -d \
       '{"sources":[{"lat":43.6532,"lon":-79.3832}],"targets":[{"lat":45.4215,"lon":-75.6972}],"costing":"auto","units":"kilometers"}'
 
-## Measured requirements (TO BE FILLED IN)
+## Measured requirements
 
-**Not measured. Do not trust any figure from elsewhere; published numbers disagree (spec 8).**
-The first operator to run the build must fill these in from their own run.
+**These are one machine's numbers (a tiny extract on an Apple M4); published figures disagree (spec 8).
+Re-measure for your own extract and hardware.**
 
 | Measure | Value |
 |---|---|
-| Hardware (CPU, RAM, disk) | ______ |
-| Extract built | ______ |
-| Peak RSS during build | ______ |
-| Wall-clock build time | ______ |
-| Tile directory size on disk | ______ |
-| Steady-state RSS when serving | ______ |
+| Hardware | Apple M4, 10 cores, 16 GB RAM (Docker VM limit 7.75 GiB) |
+| Extract built | Prince Edward Island, `prince-edward-island-latest.osm.pbf`, 11 MB, downloaded 2026-11-30 |
+| Peak RSS during build | 243 MiB |
+| Wall-clock build time | ~2 s from `up -d` to the service answering `/status` (PEI is tiny; a province will be far longer) |
+| Tile directory size on disk | 32 MB total for `valhalla_data/`: 11 MB extract + 11 MB `valhalla_tiles.tar` + loose tiles |
+| Steady-state RSS when serving | ~259 MiB |
+| Docker image | 903 MB (`ghcr.io/gis-ops/docker-valhalla/valhalla:latest`) |
 
 ## Extracts
 
@@ -86,7 +95,8 @@ fit, use PEI (10.3 MB) to run the verification checklist, or an external drive.
 
 ## Build and run
 
-The compose file mounts `./valhalla_data` into the container (`/custom_files`). Put the `.pbf` in
+The compose file mounts `./valhalla_data` into the container (`/custom_files`). Create it first
+(`mkdir -p valhalla_data`; this step was missing from the runbook), then put the `.pbf` in
 that directory, then, to **build** the first time, temporarily remove `use_tiles_ignore_pbf` from
 the compose environment (or set it `False`) and:
 
@@ -94,8 +104,8 @@ the compose environment (or set it `False`) and:
     docker compose -f docker-compose.valhalla.yml logs -f      # wait for tiles to build and the service to listen
 
 Record the table above (e.g. `docker stats`, `du -sh valhalla_data`). Then restore
-`use_tiles_ignore_pbf=True` so restarts serve the existing tiles. Verify the image's variable names
-against its docs; they were not exercised when this was written.
+`use_tiles_ignore_pbf=True` so restarts serve the existing tiles. The image's variable names
+were confirmed on the 2026-11-30 run.
 
 Point the backend at it: `export VALHALLA_URL=http://localhost:8002` (or the host the backend can
 reach) and restart the backend.

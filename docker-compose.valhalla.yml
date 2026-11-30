@@ -8,7 +8,7 @@
 # directory and restarts the container. Nothing here is built or pulled until you run `up`.
 services:
   valhalla:
-    # Image and its env vars are unverified on this project; confirm against the image docs on first run.
+    # Image and its env vars (use_tiles_ignore_pbf, force_rebuild) confirmed working on 2026-11-30 (PEI run).
     image: ghcr.io/gis-ops/docker-valhalla/valhalla:latest
     ports:
       - "8002:8002"            # the port VALHALLA_URL points at
