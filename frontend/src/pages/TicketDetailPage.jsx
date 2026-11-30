@@ -720,7 +720,7 @@ function DispatchPanel({ dispatch, isStaff, canViewFiles }) {
       {isStaff && dispatch.distance_verified === false && (
         <p className="text-xs text-amber-600">
           Estimate only: GPS was not verified
-          {dispatch.distance_method ? ` (${dispatch.distance_method})` : ''}.
+          {dispatch.travel_method ? ` (${dispatch.travel_method})` : ''}.
         </p>
       )}
       {isStaff && dispatch.work_performed && (

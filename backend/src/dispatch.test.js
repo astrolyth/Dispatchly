@@ -479,6 +479,23 @@ test('every per-visit ticket_dispatch column is reset by the re-dispatch ON CONF
     .map((l) => l.match(/^\s{6}([a-z_]+)\s{2,}/))
     .filter(Boolean)
     .map((m) => m[1]);
+  // Later migrations add per-visit columns by ALTER, which the CREATE TABLE scrape cannot see.
+  // Only ticket_dispatch ALTERs count; other tables' ADD COLUMNs are ignored.
+  const later = fs
+    .readdirSync(path.join(__dirname, '..', 'migrations'))
+    .filter((f) => /^\d+_/.test(f) && parseInt(f, 10) > 23);
+  for (const f of later) {
+    const up = readSrc(`migrations/${f}`).split('exports.down')[0];
+    for (const alter of up.matchAll(/ALTER TABLE ticket_dispatch\b([\s\S]*?)`/g)) {
+      for (const m of alter[1].matchAll(/ADD COLUMN (?:IF NOT EXISTS )?([a-z_]+)/g))
+        columns.push(m[1]);
+    }
+    // A column a later migration drops is no longer a column to reset.
+    for (const m of up.matchAll(/ALTER TABLE ticket_dispatch DROP COLUMN ([a-z_]+)/g)) {
+      const i = columns.indexOf(m[1]);
+      if (i >= 0) columns.splice(i, 1);
+    }
+  }
   assert.ok(columns.length > 20, `scrape found only ${columns.length} columns`);
 
   // Identity and birth record are the only columns a revive keeps.

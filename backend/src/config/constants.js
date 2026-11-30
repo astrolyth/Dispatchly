@@ -76,6 +76,11 @@ const UPLOAD_MAX_PHOTOS = 12;
 const SIGNATURE_MAX_BYTES = 1024 * 1024;
 const UPLOAD_MIME_ALLOWLIST = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
 
+// Road distances: retry cap per visit, cache key precision (decimal places), engine timeout
+const ROAD_DISTANCE_MAX_ATTEMPTS = 3;
+const CACHE_COORD_DP = 4;
+const ROUTE_ENGINE_TIMEOUT_MS = 5000;
+
 module.exports = {
   SLA_MINUTES,
   ESCALATION_TEAMS,
@@ -99,4 +104,7 @@ module.exports = {
   UPLOAD_MAX_PHOTOS,
   SIGNATURE_MAX_BYTES,
   UPLOAD_MIME_ALLOWLIST,
+  ROAD_DISTANCE_MAX_ATTEMPTS,
+  CACHE_COORD_DP,
+  ROUTE_ENGINE_TIMEOUT_MS,
 };
