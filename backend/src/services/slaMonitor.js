@@ -15,6 +15,7 @@ const pool = require('../db/pool');
 const { computeSla, computeTicketSla, setBusinessHoursConfig } = require('../utils/sla');
 const { notify, notifyMany } = require('./notifier');
 const { ESCALATION_TEAMS } = require('../config/constants');
+const { backfillRoadDistances } = require('./roadBackfill');
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -194,6 +195,8 @@ async function runCheck() {
   await Promise.all([
     checkPrimarySlas(managerIds),
     checkMultiSlas(managerIds),
+    // No-op unless VALHALLA_URL is set; a failure here must never take the SLA checks down.
+    backfillRoadDistances().catch((err) => console.error('[RoadBackfill] error:', err.message)),
   ]);
 }
 
@@ -210,4 +213,4 @@ function start() {
   });
 }
 
-module.exports = { start, runCheck };
+module.exports = { start, runCheck, backfillRoadDistances };

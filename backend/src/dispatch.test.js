@@ -958,3 +958,124 @@ test('a short-leg engine answer equal to the rounded cell straight line is accep
     delete process.env.VALHALLA_URL;
   }
 });
+
+test('a route shorter than the straight line is rejected, not stored', () => {
+  const { acceptRoadKm } = require('./services/roadBackfill');
+  const row = {
+    straight_km: '10.00',
+    travel_km: '10.00',
+    chain_km: '6.42',
+    chain_straight_km: '6.42',
+  };
+  assert.equal(acceptRoadKm(9.99, row, 'travel'), false);
+  assert.equal(acceptRoadKm(10, row, 'travel'), true);
+  assert.equal(acceptRoadKm(6.0, row, 'chain'), false);
+  assert.equal(acceptRoadKm(NaN, row, 'chain'), false);
+});
+
+test('the attempt counter stops a row being retried forever', () => {
+  const { pendingLegs } = require('./services/roadBackfill');
+  const { ROAD_DISTANCE_MAX_ATTEMPTS: max } = require('./config/constants');
+  const row = {
+    travel_method: 'haversine',
+    travel_km: '5',
+    chain_method: 'haversine',
+    chain_km: '3',
+  };
+  assert.deepEqual(pendingLegs({ ...row, road_distance_attempts: max - 1 }), ['travel', 'chain']);
+  assert.deepEqual(pendingLegs({ ...row, road_distance_attempts: max }), []);
+});
+
+test('a leg already upgraded is not re-queued, but its sibling still is', () => {
+  const { pendingLegs } = require('./services/roadBackfill');
+  const row = {
+    road_distance_attempts: 0,
+    travel_method: 'valhalla',
+    travel_km: '5',
+    chain_method: 'haversine',
+    chain_km: '3',
+  };
+  assert.deepEqual(pendingLegs(row), ['chain']);
+});
+
+function fakeBackfillPool(queueRow, stamps) {
+  const log = [];
+  const client = {
+    query: async (sql, params) => {
+      log.push({ sql, params });
+      if (/FROM ticket_dispatch/.test(sql)) return { rows: [queueRow] };
+      if (/FROM dispatch_stamps/.test(sql)) return { rows: stamps };
+      return { rows: [] };
+    },
+    release: () => log.push({ released: true }),
+  };
+  return { log, pool: { connect: async () => client } };
+}
+
+const bfRow = {
+  id: 9,
+  ticket_id: 1,
+  prev_ticket_id: null,
+  road_distance_attempts: 0,
+  travel_method: 'haversine',
+  travel_km: '1.00',
+  straight_km: '1.00',
+  chain_method: null,
+  chain_km: null,
+  chain_straight_km: null,
+};
+const bfStamps = [
+  {
+    ticket_id: 1,
+    kind: 'depart',
+    lat: '43.65',
+    lng: '-79.38',
+    captured_at: '2026-01-01T10:00:00Z',
+  },
+  {
+    ticket_id: 1,
+    kind: 'arrive',
+    lat: '43.66',
+    lng: '-79.38',
+    captured_at: '2026-01-01T10:20:00Z',
+  },
+];
+
+test('the backfill passes a client, so the cache and engine are actually reached', async () => {
+  const { backfillRoadDistances } = require('./services/roadBackfill');
+  const { log, pool } = fakeBackfillPool(bfRow, bfStamps);
+  process.env.VALHALLA_URL = 'http://engine.invalid';
+  try {
+    const body = { sources_to_targets: [[{ distance: 2.5, time: 300 }]] };
+    await backfillRoadDistances({ pool, fetchImpl: okFetch(body) });
+    assert.ok(
+      log.some((l) => /FROM road_distance_cache/.test(l.sql)),
+      'cache SELECT never ran'
+    );
+    const up = log.find((l) => /SET travel_km/.test(l.sql || ''));
+    assert.deepEqual(up.params, [2.5, 'valhalla', 9]);
+    assert.ok(log.some((l) => l.released));
+  } finally {
+    delete process.env.VALHALLA_URL;
+  }
+});
+
+test('an engine failure bumps the attempt counter and a throwing row does not stop the pass', async () => {
+  const { backfillRoadDistances } = require('./services/roadBackfill');
+  const { log, pool } = fakeBackfillPool(bfRow, bfStamps);
+  process.env.VALHALLA_URL = 'http://engine.invalid';
+  try {
+    await backfillRoadDistances({ pool, fetchImpl: async () => ({ ok: false }) });
+    assert.ok(log.some((l) => /road_distance_attempts \+ 1/.test(l.sql || '')));
+    assert.ok(!log.some((l) => /SET travel_km/.test(l.sql || '')));
+  } finally {
+    delete process.env.VALHALLA_URL;
+  }
+});
+
+test('with VALHALLA_URL unset the backfill does nothing at all', async () => {
+  const { backfillRoadDistances } = require('./services/roadBackfill');
+  delete process.env.VALHALLA_URL;
+  const pool = { connect: async () => assert.fail('touched the database') };
+  assert.equal(await backfillRoadDistances({ pool }), 0);
+});
