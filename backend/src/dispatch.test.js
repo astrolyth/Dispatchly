@@ -1060,12 +1060,15 @@ test('the backfill passes a client, so the cache and engine are actually reached
   }
 });
 
-test('an engine failure bumps the attempt counter and a throwing row does not stop the pass', async () => {
+test('an implausible engine answer bumps the attempt counter and the pass returns normally', async () => {
   const { backfillRoadDistances } = require('./services/roadBackfill');
   const { log, pool } = fakeBackfillPool(bfRow, bfStamps);
   process.env.VALHALLA_URL = 'http://engine.invalid';
   try {
-    await backfillRoadDistances({ pool, fetchImpl: async () => ({ ok: false }) });
+    await backfillRoadDistances({
+      pool,
+      fetchImpl: okFetch({ sources_to_targets: [[{ distance: 0.1, time: 5 }]] }),
+    });
     assert.ok(log.some((l) => /road_distance_attempts \+ 1/.test(l.sql || '')));
     assert.ok(!log.some((l) => /SET travel_km/.test(l.sql || '')));
   } finally {
@@ -1092,6 +1095,136 @@ test('an engine answer below the stored baseline is not stored and costs an atte
     await backfillRoadDistances({ pool, fetchImpl: okFetch(body) });
     assert.ok(!log.some((l) => /SET travel_km/.test(l.sql || '')), 'short answer was stored');
     assert.ok(log.some((l) => /road_distance_attempts \+ 1/.test(l.sql || '')));
+  } finally {
+    delete process.env.VALHALLA_URL;
+  }
+});
+
+test('a haversine label with a NULL km is not a leg, and a row with nothing to do still drains', async () => {
+  const { pendingLegs, backfillRoadDistances } = require('./services/roadBackfill');
+  // Ticket 2's real shape: travel upgradeable, chain labelled haversine but chain_km NULL.
+  const row = {
+    ...bfRow,
+    travel_method: 'valhalla',
+    chain_method: 'haversine',
+    chain_km: null,
+  };
+  assert.deepEqual(pendingLegs(row), []);
+  const { log, pool } = fakeBackfillPool(row, bfStamps);
+  process.env.VALHALLA_URL = 'http://engine.invalid';
+  try {
+    await backfillRoadDistances({ pool, fetchImpl: async () => assert.fail('engine called') });
+    assert.ok(
+      log.some((l) => /road_distance_attempts \+ 1/.test(l.sql || '')),
+      'row never bumped'
+    );
+    const q = log.find((l) => /FROM ticket_dispatch/.test(l.sql || ''));
+    assert.match(q.sql, /travel_km IS NOT NULL AND travel_method/);
+    assert.match(q.sql, /chain_km IS NOT NULL AND chain_method/);
+  } finally {
+    delete process.env.VALHALLA_URL;
+  }
+});
+
+test('an unreachable engine does not cost an attempt and stops the pass', async () => {
+  const { backfillRoadDistances } = require('./services/roadBackfill');
+  const { log, pool } = fakeBackfillPool(bfRow, bfStamps);
+  process.env.VALHALLA_URL = 'http://engine.invalid';
+  try {
+    await backfillRoadDistances({ pool, fetchImpl: async () => ({ ok: false }) });
+    assert.ok(!log.some((l) => /road_distance_attempts \+ 1/.test(l.sql || '')));
+  } finally {
+    delete process.env.VALHALLA_URL;
+  }
+});
+
+test("the chain leg starts from the same technician's stamp, not another's", async () => {
+  const { backfillRoadDistances } = require('./services/roadBackfill');
+  const row = {
+    ...bfRow,
+    prev_ticket_id: 2,
+    technician_user_id: 4,
+    travel_method: 'valhalla',
+    travel_km: '1.00',
+    chain_method: 'haversine',
+    chain_km: '1.00',
+    chain_straight_km: '1.00',
+  };
+  const stamps = [
+    {
+      ticket_id: 2,
+      user_id: 4,
+      kind: 'arrive',
+      lat: '43.65',
+      lng: '-79.38',
+      captured_at: '2026-01-01T09:00:00Z',
+    },
+    {
+      ticket_id: 2,
+      user_id: 9,
+      kind: 'close',
+      lat: '44.50',
+      lng: '-79.38',
+      captured_at: '2026-01-01T09:30:00Z',
+    },
+    {
+      ticket_id: 1,
+      user_id: 4,
+      kind: 'depart',
+      lat: '43.66',
+      lng: '-79.38',
+      captured_at: '2026-01-01T09:40:00Z',
+    },
+  ];
+  const { pool } = fakeBackfillPool(row, stamps);
+  const urls = [];
+  process.env.VALHALLA_URL = 'http://engine.invalid';
+  try {
+    const body = { sources_to_targets: [[{ distance: 5, time: 60 }]] };
+    await backfillRoadDistances({
+      pool,
+      fetchImpl: async (u, o) => (urls.push(JSON.parse(o.body)), okFetch(body)()),
+    });
+    assert.equal(urls[0].sources[0].lat, 43.65);
+  } finally {
+    delete process.env.VALHALLA_URL;
+  }
+});
+
+test('a second pass while one is running is a no-op', async () => {
+  const { backfillRoadDistances } = require('./services/roadBackfill');
+  let release;
+  const gate = new Promise((r) => (release = r));
+  let connects = 0;
+  const pool = {
+    connect: async () => (
+      connects++, { query: async () => (await gate, { rows: [] }), release() {} }
+    ),
+  };
+  process.env.VALHALLA_URL = 'http://engine.invalid';
+  try {
+    const first = backfillRoadDistances({ pool });
+    await new Promise((r) => setImmediate(r));
+    await backfillRoadDistances({ pool });
+    assert.equal(connects, 1);
+    release();
+    await first;
+  } finally {
+    delete process.env.VALHALLA_URL;
+  }
+});
+
+test('the upgrade UPDATE only lands on a leg still labelled haversine', async () => {
+  const { backfillRoadDistances } = require('./services/roadBackfill');
+  const { log, pool } = fakeBackfillPool(bfRow, bfStamps);
+  process.env.VALHALLA_URL = 'http://engine.invalid';
+  try {
+    const body = { sources_to_targets: [[{ distance: 2.5, time: 300 }]] };
+    await backfillRoadDistances({ pool, fetchImpl: okFetch(body) });
+    assert.match(
+      log.find((l) => /SET travel_km/.test(l.sql || '')).sql,
+      /AND travel_method = 'haversine'/
+    );
   } finally {
     delete process.env.VALHALLA_URL;
   }

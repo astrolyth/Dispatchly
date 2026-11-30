@@ -7,7 +7,9 @@ distances, correctly labelled. Nothing here is required for the system to be cor
 ## READ FIRST
 
 ### 1. Current blocker (fact, not hypothetical)
-`df -h /` on the dev machine reports **7.9 GB free**. An Ontario build needs roughly 5-7 GB with no
+As measured on 2026-11-30, `df -h /` on the dev machine reported **7.9 GB free** (re-check; this is a
+dated reading, not a standing fact). An Ontario build needs roughly 5-7 GB (an unmeasured estimate, which is
+what Phase 3a exists to replace) with no
 headroom (866 MB extract, tiles several times that, plus the Docker image), so a full-province
 build is **not currently possible here**. Ways forward, as the design records them:
 
@@ -17,10 +19,11 @@ build is **not currently possible here**. Ways forward, as the design records th
    whenever an engine appears.
 
 ### 2. Business warning (spec 8.4): upgrading will change reported mileage
-Road distance typically runs **20-30% above** straight-line. When the backfill upgrades a leg, the
+Road distance typically runs **20-30% above** straight-line (a rule-of-thumb estimate, not measured on
+this data; measure it in Phase 3a). When the backfill upgrades a leg, the
 mileage stored for that leg **changes**. If any mileage report has already been shared externally
-(invoices, payroll, client statements), **freeze the backfill for those periods before starting an
-engine**, or accept that re-run reports will not match what was sent. `travel_method` /
+(invoices, payroll, client statements), **do not set `VALHALLA_URL`** (there is no per-period freeze; leaving it
+unset is the only way to keep the backfill off), or accept that re-run reports will not match what was sent. `travel_method` /
 `chain_method` record which legs are still straight-line.
 
 ### 3. The client has never talked to a real engine
@@ -105,7 +108,14 @@ reach) and restart the backend.
 ## Adding a region
 Add its `.pbf` to `valhalla_data`, rebuild the tiles so they cover both regions, restart. Rows that
 previously returned no route are not retried once they hit the attempt ceiling
-(`ROAD_DISTANCE_MAX_ATTEMPTS`); see `backend/src/services/roadBackfill.js` if they need resetting.
+(`ROAD_DISTANCE_MAX_ATTEMPTS`); to make them eligible again run:
+```sql
+UPDATE ticket_dispatch SET road_distance_attempts = 0, road_distance_tried_at = NULL
+WHERE road_distance_attempts >= 3
+  AND (travel_method = 'haversine' OR chain_method = 'haversine');
+```
+An unreachable engine does not consume attempts; only an implausible answer, missing stamps or an
+error does.
 
 ## Confirming the app picked it up
 - Backend env has `VALHALLA_URL` set and the engine answers the probe above.

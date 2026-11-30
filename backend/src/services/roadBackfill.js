@@ -26,7 +26,8 @@ function acceptRoadKm(km, row, leg) {
 
 // shortcut: queue SQL is a single statement, 50 rows per tick; raise LIMIT if a backlog ever outlives a day.
 const QUEUE_SQL = `SELECT * FROM ticket_dispatch
-  WHERE (travel_method = 'haversine' OR chain_method = 'haversine')
+  WHERE ((travel_km IS NOT NULL AND travel_method = 'haversine')
+      OR (chain_km IS NOT NULL AND chain_method = 'haversine'))
     AND road_distance_attempts < $1
     AND state IN ('on_site','work_complete','closed')
   ORDER BY on_site_at DESC LIMIT 50`;
@@ -35,8 +36,9 @@ const num = (s) => (s ? { ...s, lat: Number(s.lat), lng: Number(s.lng) } : null)
 
 async function legEndpoints(client, row, leg) {
   const { rows } = await client.query(
-    `SELECT ticket_id, kind, lat, lng, captured_at FROM dispatch_stamps
-     WHERE ticket_id = ANY($1) AND kind IN ('depart','arrive','close')`,
+    `SELECT ticket_id, user_id, kind, lat, lng, captured_at FROM dispatch_stamps
+     WHERE ticket_id = ANY($1) AND kind IN ('depart','arrive','close')
+     ORDER BY captured_at, id`,
     [[row.ticket_id, row.prev_ticket_id].filter((x) => x != null)]
   );
   const mine = (kind) => rows.find((r) => r.ticket_id === row.ticket_id && r.kind === kind);
@@ -45,28 +47,38 @@ async function legEndpoints(client, row, leg) {
   if (!depart) return [null, null];
   const before = new Date(depart.captured_at).getTime();
   const prev = rows
-    .filter((r) => r.ticket_id === row.prev_ticket_id && r.kind !== 'depart')
+    // Same technician as Phase 1's pickPreviousStamp: another tech's close is not where this one was.
+    .filter(
+      (r) =>
+        r.ticket_id === row.prev_ticket_id &&
+        r.kind !== 'depart' &&
+        Number(r.user_id) === Number(row.technician_user_id)
+    )
     .filter((r) => new Date(r.captured_at).getTime() < before)
     .sort((a, b) => new Date(b.captured_at) - new Date(a.captured_at))[0];
   return [num(prev), num(depart)];
 }
 
+// Returns 'unreachable' when the engine gave no answer: the caller stops the pass and counts nothing.
 async function upgradeRow(client, row, fetchImpl) {
   let failed = false;
-  for (const leg of pendingLegs(row)) {
+  const legs = pendingLegs(row);
+  // Belt and braces: a row the queue selected but that has nothing to do must still drain.
+  if (legs.length === 0) failed = true;
+  for (const leg of legs) {
     const [from, to] = await legEndpoints(client, row, leg);
     // `client` is what lets roadDistanceKm reach the cache and engine; without it this is a silent no-op.
     const road = from && to ? await roadDistanceKm(from, to, { client, fetchImpl }) : null;
+    if (road?.unreachable) return 'unreachable';
     if (!road || road.method === 'haversine' || !acceptRoadKm(road.km, row, leg)) {
       failed = true;
       continue;
     }
     const c = LEGS[leg];
-    await client.query(`UPDATE ticket_dispatch SET ${c.km} = $1, ${c.method} = $2 WHERE id = $3`, [
-      road.km,
-      road.method,
-      row.id,
-    ]);
+    await client.query(
+      `UPDATE ticket_dispatch SET ${c.km} = $1, ${c.method} = $2 WHERE id = $3 AND ${c.method} = 'haversine'`,
+      [road.km, road.method, row.id]
+    );
   }
   if (failed) {
     await client.query(
@@ -77,8 +89,20 @@ async function upgradeRow(client, row, fetchImpl) {
   }
 }
 
+let running = false;
+
 async function backfillRoadDistances({ pool = require('../db/pool'), fetchImpl } = {}) {
-  if (!process.env.VALHALLA_URL) return 0;
+  if (!process.env.VALHALLA_URL || running) return 0;
+  // node-cron does not skip a tick while the previous one runs; a slow engine must not stack passes.
+  running = true;
+  try {
+    return await runPass(pool, fetchImpl);
+  } finally {
+    running = false;
+  }
+}
+
+async function runPass(pool, fetchImpl) {
   // Own client, no transaction: roadDistanceKm can throw, and one bad row must not poison the batch.
   const client = await pool.connect();
   let done = 0;
@@ -86,7 +110,7 @@ async function backfillRoadDistances({ pool = require('../db/pool'), fetchImpl }
     const { rows } = await client.query(QUEUE_SQL, [ROAD_DISTANCE_MAX_ATTEMPTS]);
     for (const row of rows) {
       try {
-        await upgradeRow(client, row, fetchImpl);
+        if ((await upgradeRow(client, row, fetchImpl)) === 'unreachable') break;
         done++;
       } catch (err) {
         console.error(`[RoadBackfill] ticket #${row.ticket_id}:`, err.message);

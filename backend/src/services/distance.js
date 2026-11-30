@@ -65,11 +65,10 @@ async function roadDistanceKm(a, b, { client, fetchImpl } = {}) {
     { lat: toLat, lng: toLng },
     { fetchImpl }
   );
+  // No answer at all is not the same as a wrong one: callers must not count an outage against a row.
+  if (!hit) return { ...straight, unreachable: true };
   // A road shorter than the great circle of the SAME rounded cell is impossible (1% for snapping); never cache it.
-  if (
-    !hit ||
-    hit.km < haversineKm({ lat: fromLat, lng: fromLng }, { lat: toLat, lng: toLng }) * 0.99
-  )
+  if (hit.km < haversineKm({ lat: fromLat, lng: fromLng }, { lat: toLat, lng: toLng }) * 0.99)
     return straight;
   await client.query(
     `INSERT INTO road_distance_cache (from_lat, from_lng, to_lat, to_lng, km, minutes, engine)
