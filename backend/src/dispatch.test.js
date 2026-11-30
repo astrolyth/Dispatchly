@@ -933,3 +933,28 @@ test('queryEngine rejects a negative distance and a response whose units are not
     delete process.env.VALHALLA_URL;
   }
 });
+
+test('a short-leg engine answer equal to the rounded cell straight line is accepted and cached', async () => {
+  const { roadDistanceKm } = require('./services/distance');
+  const { haversineKm } = require('./services/distance');
+  process.env.VALHALLA_URL = 'http://engine.invalid';
+  // ~300 m leg; raw fixes sit off the 4dp grid, so rounded and raw straight lines differ by >1%
+  const a = { lat: 43.65326, lng: -79.3833 };
+  const b = { lat: 43.65594, lng: -79.3833 };
+  const cellKm = haversineKm({ lat: 43.6533, lng: -79.3833 }, { lat: 43.6559, lng: -79.3833 });
+  const writes = [];
+  const client = {
+    query: async (sql) => {
+      if (/INSERT/.test(sql)) writes.push(sql);
+      return { rows: [] };
+    },
+  };
+  try {
+    const body = { sources_to_targets: [[{ distance: cellKm, time: 60 }]] };
+    const r = await roadDistanceKm(a, b, { client, fetchImpl: okFetch(body) });
+    assert.equal(r.method, 'valhalla');
+    assert.equal(writes.length, 1);
+  } finally {
+    delete process.env.VALHALLA_URL;
+  }
+});

@@ -65,8 +65,12 @@ async function roadDistanceKm(a, b, { client, fetchImpl } = {}) {
     { lat: toLat, lng: toLng },
     { fetchImpl }
   );
-  // A road shorter than the great circle is impossible (1% tolerance for snapping); never cache it.
-  if (!hit || hit.km < straight.km * 0.99) return straight;
+  // A road shorter than the great circle of the SAME rounded cell is impossible (1% for snapping); never cache it.
+  if (
+    !hit ||
+    hit.km < haversineKm({ lat: fromLat, lng: fromLng }, { lat: toLat, lng: toLng }) * 0.99
+  )
+    return straight;
   await client.query(
     `INSERT INTO road_distance_cache (from_lat, from_lng, to_lat, to_lng, km, minutes, engine)
      VALUES ($1, $2, $3, $4, $5, $6, 'valhalla') ON CONFLICT DO NOTHING`,
