@@ -17,7 +17,8 @@ function pendingLegs(row, max = ROAD_DISTANCE_MAX_ATTEMPTS) {
 }
 
 // A road is never shorter than the straight line: shorter means transposed coordinates or a wrong snap.
-// Rows from before chain_straight_km existed fall back to the stored figure, which was haversine.
+// Rows from before chain_straight_km existed fall back to the stored km: safe because only legs still
+// labelled 'haversine' are queued, and km and method are always written (and reset) together.
 function acceptRoadKm(km, row, leg) {
   const baseline = Number(row[LEGS[leg].straight] ?? row[LEGS[leg].km]);
   return Number.isFinite(km) && Number.isFinite(baseline) && km >= baseline;

@@ -1079,3 +1079,20 @@ test('with VALHALLA_URL unset the backfill does nothing at all', async () => {
   const pool = { connect: async () => assert.fail('touched the database') };
   assert.equal(await backfillRoadDistances({ pool }), 0);
 });
+
+test('an engine answer below the stored baseline is not stored and costs an attempt', async () => {
+  const { backfillRoadDistances } = require('./services/roadBackfill');
+  // Stamps are ~1.11 km apart; the stored baseline says 1.20. 1.11 passes roadDistanceKm's own
+  // cell check, so only the backfill's baseline guard can reject it.
+  const row = { ...bfRow, straight_km: '1.20', travel_km: '1.20' };
+  const { log, pool } = fakeBackfillPool(row, bfStamps);
+  process.env.VALHALLA_URL = 'http://engine.invalid';
+  try {
+    const body = { sources_to_targets: [[{ distance: 1.11, time: 120 }]] };
+    await backfillRoadDistances({ pool, fetchImpl: okFetch(body) });
+    assert.ok(!log.some((l) => /SET travel_km/.test(l.sql || '')), 'short answer was stored');
+    assert.ok(log.some((l) => /road_distance_attempts \+ 1/.test(l.sql || '')));
+  } finally {
+    delete process.env.VALHALLA_URL;
+  }
+});
