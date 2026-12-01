@@ -254,7 +254,10 @@ const suggestAgentsForTicket = async (req, res, next) => {
     const { suggestAgents } = require('../services/skillsRouter');
     const { ticketId } = req.params;
     const { department_id } = req.query;
-    const agents = await suggestAgents(ticketId, department_id ? parseInt(department_id, 10) : null);
+    const agents = await suggestAgents(
+      ticketId,
+      department_id ? parseInt(department_id, 10) : null
+    );
     res.json({ agents });
   } catch (err) {
     next(err);
