@@ -14,9 +14,9 @@ const pool = require('../db/pool');
 
 const STATUS_PRIORITY = {
   available: 0,
-  on_duty:   1,
-  on_call:   2,
-  busy:      3,
+  on_duty: 1,
+  on_call: 2,
+  busy: 3,
 };
 
 /**
@@ -29,7 +29,8 @@ async function findBestAgent(ticket) {
   // Determine which department/team to search in
   const deptId = ticket.department_id || null;
 
-  const { rows: candidates } = await pool.query(`
+  const { rows: candidates } = await pool.query(
+    `
     SELECT
       u.id,
       u.name,
@@ -82,16 +83,16 @@ async function findBestAgent(ticket) {
       -- Prefer lower workload
       open_tickets ASC
     LIMIT 10
-  `, [ticket.id, deptId]);
+  `,
+    [ticket.id, deptId]
+  );
 
   if (!candidates.length) return null;
 
   // If ticket has required skills, filter to those who match ALL of them
   const hasRequiredSkills = candidates[0].skills_required > 0;
   if (hasRequiredSkills) {
-    const fullMatch = candidates.filter(
-      (c) => c.skills_matched >= c.skills_required
-    );
+    const fullMatch = candidates.filter((c) => c.skills_matched >= c.skills_required);
     if (fullMatch.length) return fullMatch[0];
 
     // Partial match — return best partial
@@ -111,24 +112,21 @@ async function autoAssign(ticket) {
   const agent = await findBestAgent(ticket);
   if (!agent) return null;
 
-  await pool.query(`
+  await pool.query(
+    `
     UPDATE tickets
     SET assigned_to_user_id = $1,
         status = CASE WHEN status = 'New' OR status IS NULL THEN 'In Progress' ELSE status END,
         updated_at = NOW()
     WHERE id = $2
-  `, [agent.id, ticket.id]);
+  `,
+    [agent.id, ticket.id]
+  );
 
   // If agent is "available", transition to "busy"
   if (agent.current_status === 'available') {
     const { updateAgentStatus } = require('./scheduleManager');
-    await updateAgentStatus(
-      agent.id,
-      'busy',
-      null,
-      true,
-      `Auto-assigned to ticket #${ticket.id}`
-    );
+    await updateAgentStatus(agent.id, 'busy', null, true, `Auto-assigned to ticket #${ticket.id}`);
   }
 
   return agent;
@@ -138,8 +136,9 @@ async function autoAssign(ticket) {
  * Suggest agents for a ticket (for manual assignment UI).
  * Returns ranked list with score details.
  */
-async function suggestAgents(ticketId, departmentId = null) {
-  const { rows } = await pool.query(`
+async function suggestAgents(ticketId, _departmentId = null) {
+  const { rows } = await pool.query(
+    `
     SELECT
       u.id, u.name, u.email, u.role, u.title, u.current_status,
       u.department_id, u.team_id,
@@ -178,7 +177,9 @@ async function suggestAgents(ticketId, departmentId = null) {
       CASE u.current_status WHEN 'available' THEN 0 WHEN 'on_duty' THEN 1 WHEN 'on_call' THEN 2 ELSE 3 END,
       open_tickets ASC
     LIMIT 20
-  `, [ticketId]);
+  `,
+    [ticketId]
+  );
 
   return rows;
 }

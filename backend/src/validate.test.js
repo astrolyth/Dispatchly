@@ -6,8 +6,19 @@ function run(fields, body) {
   let status;
   let json;
   let called = false;
-  const res = { status: (s) => ((status = s), { json: (j) => (json = j) }) };
-  validate(fields)({ body }, res, () => (called = true));
+  const res = {
+    status: (s) => {
+      status = s;
+      return {
+        json: (j) => {
+          json = j;
+        },
+      };
+    },
+  };
+  validate(fields)({ body }, res, () => {
+    called = true;
+  });
   return { status, json, called };
 }
 

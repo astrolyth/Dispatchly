@@ -1287,7 +1287,7 @@ test("the chain leg starts from the same technician's stamp, not another's", asy
     const body = { sources_to_targets: [[{ distance: 5, time: 60 }]] };
     await backfillRoadDistances({
       pool,
-      fetchImpl: async (u, o) => (urls.push(JSON.parse(o.body)), okFetch(body)()),
+      fetchImpl: async (_u, o) => (urls.push(JSON.parse(o.body)), okFetch(body)()),
     });
     assert.equal(urls[0].sources[0].lat, 43.65);
   } finally {

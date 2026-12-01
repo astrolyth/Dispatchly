@@ -1,6 +1,11 @@
 const { Router } = require('express');
 const { requireAuth, requireRole } = require('../middleware/auth');
-const { getOncall, createSchedule, deleteSchedule, pageUser } = require('../controllers/oncallController');
+const {
+  getOncall,
+  createSchedule,
+  deleteSchedule,
+  pageUser,
+} = require('../controllers/oncallController');
 
 const router = Router();
 require('../middleware/idParams').guardIdParams(router);

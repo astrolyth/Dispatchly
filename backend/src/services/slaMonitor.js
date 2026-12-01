@@ -28,10 +28,10 @@ async function getManagerAndAdminIds() {
 
 async function tryFireAlert(ticketId, alertType) {
   try {
-    await pool.query(
-      `INSERT INTO sla_alerts (ticket_id, alert_type) VALUES ($1,$2)`,
-      [ticketId, alertType]
-    );
+    await pool.query(`INSERT INTO sla_alerts (ticket_id, alert_type) VALUES ($1,$2)`, [
+      ticketId,
+      alertType,
+    ]);
     return true; // first time this alert has fired
   } catch {
     return false; // unique constraint → already fired
@@ -162,10 +162,7 @@ async function checkMultiSlas(managerIds) {
 
     if (computed.pct >= 75 && !row.alert_at_risk_sent) {
       // ── At Risk ───────────────────────────────────────────────────────────
-      await pool.query(
-        `UPDATE ticket_slas SET alert_at_risk_sent = TRUE WHERE id = $1`,
-        [row.id]
-      );
+      await pool.query(`UPDATE ticket_slas SET alert_at_risk_sent = TRUE WHERE id = $1`, [row.id]);
       const msg = `⚠️ ${defLabel} at risk on ticket "${title}" — ${computed.pct}% elapsed`;
       const recipients = new Set(managerIds);
       if (row.assigned_to_user_id) recipients.add(row.assigned_to_user_id);

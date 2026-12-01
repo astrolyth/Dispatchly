@@ -1,9 +1,5 @@
 const pool = require('../db/pool');
-const {
-  SLA_MINUTES,
-  ESCALATION_TEAMS,
-  REQUESTER_ROLES,
-} = require('../config/constants');
+const { SLA_MINUTES, ESCALATION_TEAMS, REQUESTER_ROLES } = require('../config/constants');
 const { enrich } = require('../utils/sla');
 const { getCurrentOncallUser } = require('./oncallController');
 const { notify, notifyMany } = require('../services/notifier');
