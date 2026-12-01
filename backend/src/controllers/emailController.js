@@ -1,4 +1,13 @@
+const { timingSafeEqual } = require('node:crypto');
 const { createTicketFromEmail } = require('../services/emailService');
+
+// Constant-time compare; never throws on non-strings. Length is allowed to leak.
+function secretsMatch(provided, secret) {
+  if (typeof provided !== 'string' || typeof secret !== 'string') return false;
+  const a = Buffer.from(provided);
+  const b = Buffer.from(secret);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 
 /**
  * POST /api/email/inbound
@@ -19,10 +28,12 @@ async function inboundEmail(req, res) {
   // Unauthenticated public endpoint: refuse to run without a shared secret
   const secret = process.env.EMAIL_WEBHOOK_SECRET;
   if (!secret) {
-    return res.status(503).json({ error: 'Inbound email webhook is disabled (EMAIL_WEBHOOK_SECRET not set)' });
+    return res
+      .status(503)
+      .json({ error: 'Inbound email webhook is disabled (EMAIL_WEBHOOK_SECRET not set)' });
   }
   const provided = req.headers['x-webhook-secret'] || req.body.secret;
-  if (provided !== secret) {
+  if (!secretsMatch(provided, secret)) {
     return res.status(401).json({ error: 'Invalid webhook secret' });
   }
 
@@ -42,4 +53,4 @@ async function inboundEmail(req, res) {
   res.status(201).json({ ok: true, ticketId: ticket.id });
 }
 
-module.exports = { inboundEmail };
+module.exports = { inboundEmail, secretsMatch };
