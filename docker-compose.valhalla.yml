@@ -1,0 +1,20 @@
+# Optional road-distance engine (docs/osm-tiles.md). Without it the app runs on straight-line
+# distances and is correct; with it, stored figures upgrade gradually via the backfill.
+#
+#   docker compose -f docker-compose.valhalla.yml up -d
+#   export VALHALLA_URL=http://localhost:8002     # in the backend's environment; unset = engine off
+#
+# Tiles live in ./valhalla_data (a bind mount), NOT in the image: a monthly refresh swaps that
+# directory and restarts the container. Nothing here is built or pulled until you run `up`.
+services:
+  valhalla:
+    # Image and its env vars (use_tiles_ignore_pbf, force_rebuild) confirmed working on 2026-11-30 (PEI run).
+    image: ghcr.io/gis-ops/docker-valhalla/valhalla:latest
+    ports:
+      - "8002:8002"            # the port VALHALLA_URL points at
+    volumes:
+      - ./valhalla_data:/custom_files   # holds the .osm.pbf in, and the built valhalla_tiles out
+    environment:
+      - use_tiles_ignore_pbf=True       # serve existing tiles; do not rebuild on every restart
+      - force_rebuild=False
+    restart: unless-stopped

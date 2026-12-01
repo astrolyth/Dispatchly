@@ -3,7 +3,7 @@ const { withTransaction } = require('../db/tx');
 const { SLA_MINUTES, REQUESTER_ROLES } = require('../config/constants');
 
 // GET /api/catalog — list active catalog items (with fields)
-async function getCatalogItems(req, res) {
+async function getCatalogItems(_req, res) {
   const { rows: items } = await pool.query(
     `SELECT * FROM catalog_items WHERE is_active = TRUE ORDER BY sort_order, name`
   );

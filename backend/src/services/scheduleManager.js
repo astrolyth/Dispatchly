@@ -32,7 +32,15 @@ const { localTime } = require('../utils/sla');
 const PROTECTED_STATUSES = new Set(['on_call', 'offline']);
 
 // Statuses that count as "working" and should transition to off_duty at shift end
-const WORKING_STATUSES = new Set(['on_duty', 'available', 'busy', 'break', 'lunch', 'training', 'meeting']);
+const WORKING_STATUSES = new Set([
+  'on_duty',
+  'available',
+  'busy',
+  'break',
+  'lunch',
+  'training',
+  'meeting',
+]);
 
 // ─── Core: update a user's status with full audit trail ─────────────────────
 
@@ -43,26 +51,35 @@ const WORKING_STATUSES = new Set(['on_duty', 'available', 'busy', 'break', 'lunc
  * @param {boolean} isAutomatic
  * @param {string}  [reason]
  */
-async function updateAgentStatus(userId, newStatus, setByUserId = null, isAutomatic = false, reason = null) {
+async function updateAgentStatus(
+  userId,
+  newStatus,
+  setByUserId = null,
+  isAutomatic = false,
+  reason = null
+) {
   // Fetch current status
-  const { rows: [user] } = await pool.query(
-    'SELECT current_status, name FROM users WHERE id = $1',
-    [userId]
-  );
+  const {
+    rows: [user],
+  } = await pool.query('SELECT current_status, name FROM users WHERE id = $1', [userId]);
   if (!user) return null;
 
   const previousStatus = user.current_status;
   if (previousStatus === newStatus) return null; // no-op
 
   // Close the previous log entry
-  await pool.query(`
+  await pool.query(
+    `
     UPDATE agent_status_log
     SET ended_at = NOW()
     WHERE user_id = $1 AND ended_at IS NULL
-  `, [userId]);
+  `,
+    [userId]
+  );
 
   // Update the user record
-  await pool.query(`
+  await pool.query(
+    `
     UPDATE users
     SET current_status          = $1,
         current_status_reason   = $2,
@@ -76,13 +93,18 @@ async function updateAgentStatus(userId, newStatus, setByUserId = null, isAutoma
           ELSE 'offline'
         END
     WHERE id = $4
-  `, [newStatus, reason, setByUserId, userId]);
+  `,
+    [newStatus, reason, setByUserId, userId]
+  );
 
   // Write new log entry
-  await pool.query(`
+  await pool.query(
+    `
     INSERT INTO agent_status_log (user_id, status, previous_status, reason, set_by_user_id, is_automatic)
     VALUES ($1, $2, $3, $4, $5, $6)
-  `, [userId, newStatus, previousStatus, reason, setByUserId, isAutomatic]);
+  `,
+    [userId, newStatus, previousStatus, reason, setByUserId, isAutomatic]
+  );
 
   return { userId, previousStatus, newStatus, reason };
 }
@@ -99,10 +121,9 @@ function inShiftNow(sched, now = new Date()) {
 // ─── Check if a user is currently within their scheduled work hours ──────────
 
 async function isUserInShift(userId) {
-  const { rows: [sched] } = await pool.query(
-    'SELECT * FROM work_schedules WHERE user_id = $1',
-    [userId]
-  );
+  const {
+    rows: [sched],
+  } = await pool.query('SELECT * FROM work_schedules WHERE user_id = $1', [userId]);
   if (!sched || sched.schedule_type === 'exempt') return false;
   return inShiftNow(sched);
 }
@@ -151,8 +172,12 @@ async function runScheduleCheck() {
 
   for (const row of startingOncall) {
     await updateAgentStatus(row.user_id, 'on_call', null, true, 'On-call period started (auto)');
-    await notify(row.user_id, null, 'ticket_assigned',
-      '📟 Your on-call shift has started. You are now on call.');
+    await notify(
+      row.user_id,
+      null,
+      'ticket_assigned',
+      '📟 Your on-call shift has started. You are now on call.'
+    );
   }
 
   // Ending on-call slots
@@ -170,8 +195,7 @@ async function runScheduleCheck() {
     const inShift = await isUserInShift(row.user_id);
     const nextStatus = inShift ? 'on_duty' : 'off_duty';
     await updateAgentStatus(row.user_id, nextStatus, null, true, 'On-call period ended (auto)');
-    await notify(row.user_id, null, 'ticket_updated',
-      '📟 Your on-call shift has ended.');
+    await notify(row.user_id, null, 'ticket_updated', '📟 Your on-call shift has ended.');
   }
 }
 
@@ -179,24 +203,32 @@ async function runScheduleCheck() {
 
 async function onTicketResolved(assignedUserId) {
   if (!assignedUserId) return;
-  const { rows: [user] } = await pool.query(
-    'SELECT current_status FROM users WHERE id = $1', [assignedUserId]
-  );
-  if (!user || user.current_status !== 'busy') return;
+  const {
+    rows: [user],
+  } = await pool.query('SELECT current_status FROM users WHERE id = $1', [assignedUserId]);
+  if (user?.current_status !== 'busy') return;
 
   // Check if they still have other open tickets
-  const { rows: [{ count }] } = await pool.query(`
+  const {
+    rows: [{ count }],
+  } = await pool.query(
+    `
     SELECT COUNT(*)::int AS count
     FROM tickets
     WHERE assigned_to_user_id = $1
       AND status NOT IN ('Resolved','Closed','Pending Approval')
-  `, [assignedUserId]);
+  `,
+    [assignedUserId]
+  );
 
   if (count === 0) {
     const inShift = await isUserInShift(assignedUserId);
     await updateAgentStatus(
-      assignedUserId, inShift ? 'available' : 'off_duty',
-      null, true, 'All assigned tickets resolved'
+      assignedUserId,
+      inShift ? 'available' : 'off_duty',
+      null,
+      true,
+      'All assigned tickets resolved'
     );
   }
 }
@@ -213,9 +245,7 @@ function start() {
 
   // Then every minute
   cron.schedule('* * * * *', () => {
-    runScheduleCheck().catch((err) =>
-      console.error('[ScheduleManager] Check error:', err.message)
-    );
+    runScheduleCheck().catch((err) => console.error('[ScheduleManager] Check error:', err.message));
   });
 }
 

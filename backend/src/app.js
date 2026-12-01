@@ -17,6 +17,7 @@ const changeRoutes       = require('./routes/changes');
 const departmentRoutes   = require('./routes/departments');
 const skillRoutes        = require('./routes/skills');
 const agentStatusRoutes  = require('./routes/agentStatus');
+const dispatchRoutes     = require('./routes/dispatch');
 
 function createApp() {
   const app = express();
@@ -29,7 +30,11 @@ function createApp() {
       credentials: true,
     })
   );
-  app.use(express.json());
+  // The closeout route parses its own larger body (signature data URL); every other path keeps the default.
+  const jsonParser = express.json();
+  app.use((req, res, next) =>
+    /\/dispatch\/closeout\/?$/i.test(req.path) ? next() : jsonParser(req, res, next)
+  );
   app.use(cookieParser());
 
   // ─── Routes ───────────────────────────────────────────────────────────────────
@@ -57,6 +62,7 @@ function createApp() {
   app.use('/api/departments',   departmentRoutes);
   app.use('/api/skills',        skillRoutes);
   app.use('/api/agent-status',  agentStatusRoutes);
+  app.use('/api/dispatch',      dispatchRoutes);
 
   // ─── Global error handler ─────────────────────────────────────────────────────
 

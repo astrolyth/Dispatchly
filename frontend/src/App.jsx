@@ -6,10 +6,15 @@ import CatalogPage, { catalogAction, catalogLoader } from './pages/CatalogPage';
 import ChangeDetailPage, { changeDetailAction, changeDetailLoader } from './pages/ChangeDetailPage';
 import ChangesPage, { changesAction, changesLoader } from './pages/ChangesPage';
 import DashboardPage, { dashboardLoader } from './pages/DashboardPage';
+import DispatchBoardPage, { dispatchBoardAction, dispatchBoardLoader } from './pages/DispatchBoardPage';
+import FieldCloseoutPage from './pages/FieldCloseoutPage';
+import FieldJobPage, { fieldJobAction, fieldJobLoader } from './pages/FieldJobPage';
+import FieldJobsPage, { fieldJobsLoader } from './pages/FieldJobsPage';
 import { KbArticlePage, kbArticleLoader } from './pages/KbArticlePage';
 import { KbPage, kbLoader } from './pages/KbPage';
 import LoginPage, { loginAction } from './pages/LoginPage';
 import { NewTicketPage, newTicketAction } from './pages/NewTicketPage';
+import MileageReportPage, { mileageLoader } from './pages/MileageReportPage';
 import OnCallPage, { onCallAction, onCallLoader } from './pages/OnCallPage';
 import ProblemDetailPage, {
   problemDetailAction,
@@ -133,6 +138,25 @@ const router = createBrowserRouter([
 
       // Agent status board
       { path: 'agent-status', element: <AgentStatusPage />, loader: agentStatusLoader },
+
+      // Dispatch board
+      {
+        path: 'dispatch',
+        element: <DispatchBoardPage />,
+        loader: dispatchBoardLoader,
+        action: dispatchBoardAction,
+      },
+      { path: 'dispatch/mileage', element: <MileageReportPage />, loader: mileageLoader },
+
+      // Technician field view
+      { path: 'field', element: <FieldJobsPage />, loader: fieldJobsLoader },
+      {
+        path: 'field/:id',
+        element: <FieldJobPage />,
+        loader: fieldJobLoader,
+        action: fieldJobAction,
+      },
+      { path: 'field/:id/closeout', element: <FieldCloseoutPage /> },
 
       // Skills management
       { path: 'skills', element: <SkillsPage />, loader: skillsLoader },

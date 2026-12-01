@@ -71,10 +71,19 @@ async function createSchedule(req, res, next) {
     // Auto-set user status to on_call if schedule is active right now
     const now = new Date();
     if (new Date(start_time) <= now && new Date(end_time) >= now) {
-      await updateAgentStatus(user_id, 'on_call', req.user.userId, false,
-        `Assigned to on-call: ${label}`);
-      await notify(user_id, null, 'ticket_assigned',
-        `📟 You have been scheduled for on-call duty: ${label}`);
+      await updateAgentStatus(
+        user_id,
+        'on_call',
+        req.user.userId,
+        false,
+        `Assigned to on-call: ${label}`
+      );
+      await notify(
+        user_id,
+        null,
+        'ticket_assigned',
+        `📟 You have been scheduled for on-call duty: ${label}`
+      );
     }
 
     res.status(201).json(schedule);
@@ -87,10 +96,9 @@ async function createSchedule(req, res, next) {
 
 async function deleteSchedule(req, res, next) {
   try {
-    const { rows } = await pool.query(
-      'DELETE FROM oncall_schedules WHERE id = $1 RETURNING *',
-      [req.params.id]
-    );
+    const { rows } = await pool.query('DELETE FROM oncall_schedules WHERE id = $1 RETURNING *', [
+      req.params.id,
+    ]);
     if (!rows.length) return res.status(404).json({ error: 'Schedule not found' });
     res.json({ ok: true });
   } catch (err) {
@@ -111,7 +119,8 @@ async function pageUser(req, res, next) {
     } = await pool.query('SELECT * FROM users WHERE id = $1 AND is_active = TRUE', [targetId]);
     if (!target) return res.status(404).json({ error: 'User not found' });
 
-    const pageMsg = message || `You are being paged by ${req.user.name}. Please respond immediately.`;
+    const pageMsg =
+      message || `You are being paged by ${req.user.name}. Please respond immediately.`;
 
     await pool.query(
       `INSERT INTO notifications (user_id, ticket_id, type, message)
