@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+require('../middleware/idParams').guardIdParams(router);
 const { requireAuth } = require('../middleware/auth');
 const { requirePermission } = require('../middleware/rbac');
 const {

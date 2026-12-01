@@ -12,6 +12,7 @@ const {
 const { requireAuth, requireRole } = require('../middleware/auth');
 
 const router = Router();
+require('../middleware/idParams').guardIdParams(router);
 router.use(requireAuth);
 
 // Staff listing — admin + manager can access
