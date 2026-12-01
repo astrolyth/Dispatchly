@@ -3,14 +3,18 @@ const {
   SLA_MINUTES,
   ESCALATION_TEAMS,
   REQUESTER_ROLES,
-  CAN_DISPATCH,
 } = require('../config/constants');
 const { enrich } = require('../utils/sla');
 const { getCurrentOncallUser } = require('./oncallController');
 const { notify, notifyMany } = require('../services/notifier');
 const { autoAssign } = require('../services/skillsRouter');
 const { onTicketResolved } = require('../services/scheduleManager');
-const { canViewTicket } = require('../utils/ticketAccess');
+const {
+  canViewTicket,
+  ticketVisibilityFilter,
+  allowedTicketFields,
+  formFlag,
+} = require('../utils/ticketAccess');
 const { withTransaction } = require('../db/tx');
 
 /**
@@ -143,16 +147,11 @@ function buildWhere(filters) {
 const getTickets = async (req, res, next) => {
   try {
     const { status, priority, type, category, search, page = 1, limit = 25 } = req.query;
-    const { role, userId } = req.user;
     const offset = (parseInt(page, 10) - 1) * parseInt(limit, 10);
 
     // Role-based visibility
-    const roleFilters = {};
-    if (REQUESTER_ROLES.includes(role)) {
-      roleFilters.created_by_user_id = userId;
-    } else if (role === 'technician') {
-      roleFilters.assigned_to_user_id = userId;
-    }
+    const vis = ticketVisibilityFilter(req.user);
+    const roleFilters = vis ? { [vis.column]: vis.value } : {};
 
     const { where, values, nextN } = buildWhere({
       status,
@@ -266,8 +265,7 @@ const createTicket = async (req, res, next) => {
       description,
     } = req.body;
     // Staff only; requesters cannot flag a site visit
-    const requires_onsite =
-      !isRequester && [true, 'true', 'on', '1', 1].includes(req.body.requires_onsite);
+    const requires_onsite = !isRequester && formFlag(req.body.requires_onsite);
 
     // Requester roles cannot set priority — fixed to P3
     const priority = isRequester ? 'P3' : (req.body.priority ?? 'P3');
@@ -386,24 +384,10 @@ const createTicket = async (req, res, next) => {
 const updateTicket = async (req, res, next) => {
   try {
     const { role, userId: actorId } = req.user;
-    const ALLOWED = [
-      'status',
-      'priority',
-      'category',
-      'title',
-      'description',
-      'resolution_notes',
-      'resolved_at',
-      'closed_at',
-      'kb_article_id',
-    ];
-    // Only admin/manager can reassign tickets
-    if (['admin', 'manager'].includes(role)) ALLOWED.push('assigned_to_user_id');
-    // Dispatchers already set this flag via POST /dispatch and the board, so agents get the toggle too
-    if (CAN_DISPATCH.includes(role)) ALLOWED.push('requires_onsite');
+    const ALLOWED = allowedTicketFields(role);
     // Form posts can send the string "false", which is truthy: coerce explicitly
     if (req.body.requires_onsite !== undefined) {
-      req.body.requires_onsite = [true, 'true', 'on', '1', 1].includes(req.body.requires_onsite);
+      req.body.requires_onsite = formFlag(req.body.requires_onsite);
     }
     // Clearing the flag hides the ticket from the board and /field — an in-flight visit would be
     // stranded with no legal next action anywhere. Cancel the dispatch first.
