@@ -36,3 +36,5 @@ export const CAN_ESCALATE = ['admin', 'manager', 'agent'];
 export const CAN_RESOLVE = ['admin', 'manager', 'agent', 'technician', 'specialist'];
 export const CAN_MANAGE_KB = ['admin', 'manager', 'specialist'];
 export const CAN_CONVERT_KB = ['admin', 'manager', 'agent', 'specialist'];
+export const CAN_DISPATCH = ['admin', 'manager', 'agent'];
+export const CAN_FIELD_WORK = ['technician', 'agent', 'specialist'];

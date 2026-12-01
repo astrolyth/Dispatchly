@@ -18,3 +18,7 @@ Thumbs.db
 .idea/
 *.swp
 *.swo
+backend/uploads/
+
+# Valhalla routing tiles and OSM extracts (docs/osm-tiles.md)
+valhalla_data/

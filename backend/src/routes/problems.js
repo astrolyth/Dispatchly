@@ -11,6 +11,7 @@ const {
 } = require('../controllers/problemController');
 
 const router = Router();
+require('../middleware/idParams').guardIdParams(router);
 router.use(requireAuth, requireRole('admin', 'manager', 'agent', 'technician', 'specialist'));
 
 router.get('/', getProblems);

@@ -15,6 +15,7 @@ const pool = require('../db/pool');
 const { computeSla, computeTicketSla, setBusinessHoursConfig } = require('../utils/sla');
 const { notify, notifyMany } = require('./notifier');
 const { ESCALATION_TEAMS } = require('../config/constants');
+const { backfillRoadDistances } = require('./roadBackfill');
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -27,10 +28,10 @@ async function getManagerAndAdminIds() {
 
 async function tryFireAlert(ticketId, alertType) {
   try {
-    await pool.query(
-      `INSERT INTO sla_alerts (ticket_id, alert_type) VALUES ($1,$2)`,
-      [ticketId, alertType]
-    );
+    await pool.query(`INSERT INTO sla_alerts (ticket_id, alert_type) VALUES ($1,$2)`, [
+      ticketId,
+      alertType,
+    ]);
     return true; // first time this alert has fired
   } catch {
     return false; // unique constraint → already fired
@@ -50,14 +51,29 @@ async function refreshBusinessHoursConfig() {
 
 // ─── Primary SLA check (tickets.sla_minutes) ─────────────────────────────────
 
+// True while at least one of the three one-time alerts could still fire.
+function needsSlaCheck(ticket, firedAlertTypes) {
+  const fired = new Set(firedAlertTypes);
+  return (
+    !fired.has('at_risk') ||
+    !fired.has('breached') ||
+    (!fired.has('auto_escalated') && ticket.status !== 'Escalated')
+  );
+}
+
 async function checkPrimarySlas(managerIds) {
-  const { rows: tickets } = await pool.query(`
-    SELECT t.*, u.id AS assigned_user_id
+  // Wall-clock elapsed >= business-hours elapsed, so this is only a necessary condition. 0.745 not 0.75: computeSla rounds pct, so 74.5% already alerts.
+  const { rows } = await pool.query(`
+    SELECT t.id, t.title, t.status, t.category, t.priority, t.created_at, t.sla_minutes,
+           u.id AS assigned_user_id,
+           COALESCE((SELECT array_agg(a.alert_type) FROM sla_alerts a WHERE a.ticket_id = t.id), '{}') AS fired_alerts
     FROM   tickets t
     LEFT   JOIN users u ON u.id = t.assigned_to_user_id
     WHERE  t.status NOT IN ('Resolved','Closed','Pending Approval')
       AND  t.sla_minutes IS NOT NULL
+      AND  t.created_at <= NOW() - make_interval(secs => t.sla_minutes * 60 * 0.745)
   `);
+  const tickets = rows.filter((t) => needsSlaCheck(t, t.fired_alerts));
 
   for (const ticket of tickets) {
     const sla = computeSla(ticket);
@@ -146,10 +162,7 @@ async function checkMultiSlas(managerIds) {
 
     if (computed.pct >= 75 && !row.alert_at_risk_sent) {
       // ── At Risk ───────────────────────────────────────────────────────────
-      await pool.query(
-        `UPDATE ticket_slas SET alert_at_risk_sent = TRUE WHERE id = $1`,
-        [row.id]
-      );
+      await pool.query(`UPDATE ticket_slas SET alert_at_risk_sent = TRUE WHERE id = $1`, [row.id]);
       const msg = `⚠️ ${defLabel} at risk on ticket "${title}" — ${computed.pct}% elapsed`;
       const recipients = new Set(managerIds);
       if (row.assigned_to_user_id) recipients.add(row.assigned_to_user_id);
@@ -194,6 +207,8 @@ async function runCheck() {
   await Promise.all([
     checkPrimarySlas(managerIds),
     checkMultiSlas(managerIds),
+    // No-op unless VALHALLA_URL is set; a failure here must never take the SLA checks down.
+    backfillRoadDistances().catch((err) => console.error('[RoadBackfill] error:', err.message)),
   ]);
 }
 
@@ -210,4 +225,4 @@ function start() {
   });
 }
 
-module.exports = { start, runCheck };
+module.exports = { start, runCheck, backfillRoadDistances, needsSlaCheck };

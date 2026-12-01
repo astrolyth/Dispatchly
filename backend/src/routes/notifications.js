@@ -7,6 +7,7 @@ const {
 } = require('../controllers/notificationController');
 
 const router = Router();
+require('../middleware/idParams').guardIdParams(router);
 router.use(requireAuth);
 
 router.get('/', getNotifications);

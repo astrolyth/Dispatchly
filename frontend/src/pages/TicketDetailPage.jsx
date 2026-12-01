@@ -4,7 +4,13 @@ import { Link, useFetcher, useLoaderData } from 'react-router-dom';
 import { PageHeader } from '../components/layout/Layout';
 import { PriorityBadge, SlaBadge, StatusBadge, TypeBadge } from '../components/ui/Badge';
 import { SlaBar } from '../components/ui/SlaBar';
-import { CAN_ESCALATE, CAN_RESOLVE, REQUESTER_ROLES, useCurrentUser } from '../context/AuthContext';
+import {
+  CAN_DISPATCH,
+  CAN_ESCALATE,
+  CAN_RESOLVE,
+  REQUESTER_ROLES,
+  useCurrentUser,
+} from '../context/AuthContext';
 
 // ─── Loader ──────────────────────────────────────────────────────────────────
 
@@ -13,15 +19,18 @@ export async function ticketDetailLoader({ params }) {
   if (!res.ok) throw new Response('Ticket not found', { status: res.status });
   const ticket = await res.json();
 
-  const [timeRes, problemsRes, staffRes] = await Promise.all([
+  const [timeRes, problemsRes, staffRes, dispatchRes] = await Promise.all([
     fetch(`/api/tickets/${params.id}/time`, { credentials: 'include' }),
     fetch(`/api/tickets/${params.id}/problems`, { credentials: 'include' }),
     fetch('/api/users/staff', { credentials: 'include' }),
+    fetch(`/api/tickets/${params.id}/dispatch`, { credentials: 'include' }),
   ]);
 
   const timeData = timeRes.ok ? await timeRes.json() : { entries: [], totalMinutes: 0 };
   const problemsData = problemsRes.ok ? await problemsRes.json() : { problems: [] };
   const staffData = staffRes.ok ? await staffRes.json() : [];
+  // 404 = no dispatch record, which is the normal case
+  const dispatch = dispatchRes.ok ? await dispatchRes.json() : null;
 
   return {
     ...ticket,
@@ -29,6 +38,7 @@ export async function ticketDetailLoader({ params }) {
     totalMinutes: timeData.totalMinutes,
     linkedProblems: problemsData.problems,
     staff: staffData,
+    dispatch,
   };
 }
 
@@ -52,6 +62,12 @@ export async function ticketDetailAction({ request, params }) {
       const res = await json({
         assigned_to_user_id: assignedId ? Number(assignedId) : null,
       });
+      const result = await res.json();
+      return res.ok ? { ok: true, intent } : { error: result.error, intent };
+    }
+
+    case 'set_onsite': {
+      const res = await json({ requires_onsite: formData.get('requires_onsite') === 'true' });
       const result = await res.json();
       return res.ok ? { ok: true, intent } : { error: result.error, intent };
     }
@@ -183,16 +199,32 @@ function EscalateModal({ ticket, onClose }) {
           <input type="hidden" name="_intent" value="escalate" />
           <div>
             <label className="label">Escalate To</label>
-            <input className="input" name="escalated_to_team" defaultValue={ticket.suggestedEscalationTeam ?? ''} placeholder="Team or individual name" />
+            <input
+              className="input"
+              name="escalated_to_team"
+              defaultValue={ticket.suggestedEscalationTeam ?? ''}
+              placeholder="Team or individual name"
+            />
           </div>
           <div>
-            <label className="label">Reason <span className="text-red-500">*</span></label>
-            <textarea className="input min-h-[100px] resize-y" name="reason" required placeholder="What was tried and why Tier 2 is needed…" />
+            <label className="label">
+              Reason <span className="text-red-500">*</span>
+            </label>
+            <textarea
+              className="input min-h-[100px] resize-y"
+              name="reason"
+              required
+              placeholder="What was tried and why Tier 2 is needed…"
+            />
           </div>
           {fetcher.data?.error && <p className="text-sm text-red-600">{fetcher.data.error}</p>}
           <div className="flex justify-end gap-3">
-            <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
-            <button type="submit" disabled={busy} className="btn-danger">{busy ? 'Escalating…' : 'Escalate Ticket'}</button>
+            <button type="button" onClick={onClose} className="btn-secondary">
+              Cancel
+            </button>
+            <button type="submit" disabled={busy} className="btn-danger">
+              {busy ? 'Escalating…' : 'Escalate Ticket'}
+            </button>
           </div>
         </fetcher.Form>
       </div>
@@ -218,11 +250,23 @@ function ResolveModal({ ticket, onClose }) {
           <input type="hidden" name="_intent" value="resolve" />
           {convertKb && <input type="hidden" name="convert_to_kb" value="true" />}
           <div>
-            <label className="label">Resolution Notes <span className="text-red-500">*</span></label>
-            <textarea className="input min-h-[100px] resize-y" name="resolution_notes" required placeholder="What was done to resolve this issue?" />
+            <label className="label">
+              Resolution Notes <span className="text-red-500">*</span>
+            </label>
+            <textarea
+              className="input min-h-[100px] resize-y"
+              name="resolution_notes"
+              required
+              placeholder="What was done to resolve this issue?"
+            />
           </div>
           <label className="flex items-center gap-3 p-3 bg-blue-50 rounded-lg cursor-pointer hover:bg-blue-100 transition-colors">
-            <input type="checkbox" checked={convertKb} onChange={(e) => setConvertKb(e.target.checked)} className="w-4 h-4 accent-blue-600" />
+            <input
+              type="checkbox"
+              checked={convertKb}
+              onChange={(e) => setConvertKb(e.target.checked)}
+              className="w-4 h-4 accent-blue-600"
+            />
             <div>
               <span className="text-sm font-medium text-blue-800">Convert to KB Article</span>
               <p className="text-xs text-blue-600">Publish this resolution to the Knowledge Base</p>
@@ -236,7 +280,11 @@ function ResolveModal({ ticket, onClose }) {
               </div>
               <div>
                 <label className="label">Symptoms</label>
-                <textarea className="input min-h-[80px] resize-y" name="kb_symptoms" defaultValue={ticket.description} />
+                <textarea
+                  className="input min-h-[80px] resize-y"
+                  name="kb_symptoms"
+                  defaultValue={ticket.description}
+                />
               </div>
               <div>
                 <label className="label">Resolution Steps</label>
@@ -245,8 +293,12 @@ function ResolveModal({ ticket, onClose }) {
             </div>
           )}
           <div className="flex justify-end gap-3">
-            <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
-            <button type="submit" disabled={busy} className="btn-primary">{busy ? 'Saving…' : 'Mark Resolved'}</button>
+            <button type="button" onClick={onClose} className="btn-secondary">
+              Cancel
+            </button>
+            <button type="submit" disabled={busy} className="btn-primary">
+              {busy ? 'Saving…' : 'Mark Resolved'}
+            </button>
           </div>
         </fetcher.Form>
       </div>
@@ -270,28 +322,77 @@ function ApprovalBanner({ ticket, canApprove }) {
         <div className="flex-1">
           <p className="font-semibold text-amber-900">Awaiting Approval</p>
           {canApprove ? (
-            <p className="mt-0.5 text-sm text-amber-700">This request needs your approval before work can begin.</p>
+            <p className="mt-0.5 text-sm text-amber-700">
+              This request needs your approval before work can begin.
+            </p>
           ) : (
-            <p className="mt-0.5 text-sm text-amber-700">Your request is waiting for manager approval. You'll be notified once a decision is made.</p>
+            <p className="mt-0.5 text-sm text-amber-700">
+              Your request is waiting for manager approval. You'll be notified once a decision is
+              made.
+            </p>
           )}
           {canApprove && (
             <div className="mt-4 space-y-3">
               {showComment && (
                 <fetcher.Form method="post" className="space-y-3">
                   <input type="hidden" name="_intent" value={intent} />
-                  <textarea name="comment" rows={2} placeholder={intent === 'approve' ? 'Optional approval note…' : 'Reason for rejection (recommended)'} className="w-full resize-none rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm focus:border-amber-500 focus:outline-none focus:ring-1 focus:ring-amber-500" />
+                  <textarea
+                    name="comment"
+                    rows={2}
+                    placeholder={
+                      intent === 'approve'
+                        ? 'Optional approval note…'
+                        : 'Reason for rejection (recommended)'
+                    }
+                    className="w-full resize-none rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm focus:border-amber-500 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                  />
                   <div className="flex gap-2">
-                    <button type="submit" disabled={busy} className={`btn flex-1 ${intent === 'approve' ? 'btn-primary' : 'btn-danger'}`}>
-                      {busy ? 'Saving…' : intent === 'approve' ? '✓ Confirm Approval' : '✗ Confirm Rejection'}
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className={`btn flex-1 ${intent === 'approve' ? 'btn-primary' : 'btn-danger'}`}
+                    >
+                      {busy
+                        ? 'Saving…'
+                        : intent === 'approve'
+                          ? '✓ Confirm Approval'
+                          : '✗ Confirm Rejection'}
                     </button>
-                    <button type="button" onClick={() => { setShowComment(false); setIntent(null); }} className="btn btn-ghost">Cancel</button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowComment(false);
+                        setIntent(null);
+                      }}
+                      className="btn btn-ghost"
+                    >
+                      Cancel
+                    </button>
                   </div>
                 </fetcher.Form>
               )}
               {!showComment && (
                 <div className="flex gap-2">
-                  <button type="button" onClick={() => { setIntent('approve'); setShowComment(true); }} className="btn btn-primary">✓ Approve</button>
-                  <button type="button" onClick={() => { setIntent('reject'); setShowComment(true); }} className="btn btn-danger">✗ Reject</button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIntent('approve');
+                      setShowComment(true);
+                    }}
+                    className="btn btn-primary"
+                  >
+                    ✓ Approve
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIntent('reject');
+                      setShowComment(true);
+                    }}
+                    className="btn btn-danger"
+                  >
+                    ✗ Reject
+                  </button>
                 </div>
               )}
             </div>
@@ -312,7 +413,8 @@ function AssignmentBanner({ ticket, currentUserId }) {
   if (
     ticket.assignment_status !== 'pending_acceptance' ||
     ticket.assigned_to_user_id !== currentUserId
-  ) return null;
+  )
+    return null;
 
   return (
     <div className="rounded-xl border border-blue-200 bg-blue-50 p-5">
@@ -320,7 +422,9 @@ function AssignmentBanner({ ticket, currentUserId }) {
         <span className="mt-0.5 text-xl">📌</span>
         <div className="flex-1">
           <p className="font-semibold text-blue-900">You've been assigned this ticket</p>
-          <p className="mt-0.5 text-sm text-blue-700">Accept to take ownership, or decline if you're unable to handle it.</p>
+          <p className="mt-0.5 text-sm text-blue-700">
+            Accept to take ownership, or decline if you're unable to handle it.
+          </p>
           {!showDecline ? (
             <div className="flex gap-2 mt-4">
               <fetcher.Form method="post">
@@ -329,15 +433,34 @@ function AssignmentBanner({ ticket, currentUserId }) {
                   {busy ? 'Saving…' : '✓ Accept'}
                 </button>
               </fetcher.Form>
-              <button type="button" onClick={() => setShowDecline(true)} className="btn btn-ghost text-red-600 hover:bg-red-50">✗ Decline</button>
+              <button
+                type="button"
+                onClick={() => setShowDecline(true)}
+                className="btn btn-ghost text-red-600 hover:bg-red-50"
+              >
+                ✗ Decline
+              </button>
             </div>
           ) : (
             <fetcher.Form method="post" className="mt-4 space-y-3">
               <input type="hidden" name="_intent" value="decline_assignment" />
-              <textarea name="reason" rows={2} placeholder="Reason for declining (optional)" className="w-full resize-none rounded-lg border border-blue-300 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-blue-500" />
+              <textarea
+                name="reason"
+                rows={2}
+                placeholder="Reason for declining (optional)"
+                className="w-full resize-none rounded-lg border border-blue-300 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-blue-500"
+              />
               <div className="flex gap-2">
-                <button type="submit" disabled={busy} className="btn btn-danger flex-1">{busy ? 'Saving…' : 'Confirm Decline'}</button>
-                <button type="button" onClick={() => setShowDecline(false)} className="btn btn-ghost">Cancel</button>
+                <button type="submit" disabled={busy} className="btn btn-danger flex-1">
+                  {busy ? 'Saving…' : 'Confirm Decline'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowDecline(false)}
+                  className="btn btn-ghost"
+                >
+                  Cancel
+                </button>
               </div>
             </fetcher.Form>
           )}
@@ -450,7 +573,9 @@ function LinkedProblems({ problems }) {
             to={`/problems/${p.id}`}
             className="flex items-center gap-2 rounded-lg border border-gray-100 bg-gray-50 px-3 py-2 text-sm hover:border-blue-200 hover:bg-blue-50 transition"
           >
-            <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${PROBLEM_STATUS_COLORS[p.status] || 'bg-gray-100 text-gray-600'}`}>
+            <span
+              className={`rounded-full px-2 py-0.5 text-xs font-medium ${PROBLEM_STATUS_COLORS[p.status] || 'bg-gray-100 text-gray-600'}`}
+            >
               {p.status}
             </span>
             <span className="flex-1 font-medium text-gray-800">{p.title}</span>
@@ -476,9 +601,7 @@ function AssignmentPanel({ ticket, staff }) {
   const [selected, setSelected] = useState(ticket.assigned_to_user_id ?? '');
   const busy = fetcher.state !== 'idle';
 
-  const assignable = staff.filter((u) =>
-    ['technician', 'agent', 'specialist'].includes(u.role)
-  );
+  const assignable = staff.filter((u) => ['technician', 'agent', 'specialist'].includes(u.role));
 
   const assignmentStatusLabel = {
     unassigned: null,
@@ -492,9 +615,7 @@ function AssignmentPanel({ ticket, staff }) {
     <div className="card p-5 space-y-3">
       <h3 className="text-sm font-semibold text-gray-700">Assign Ticket</h3>
 
-      {asMeta && (
-        <p className={`text-xs font-medium ${asMeta.color}`}>Status: {asMeta.label}</p>
-      )}
+      {asMeta && <p className={`text-xs font-medium ${asMeta.color}`}>Status: {asMeta.label}</p>}
 
       <fetcher.Form method="post" className="space-y-2">
         <input type="hidden" name="_intent" value="assign" />
@@ -522,7 +643,9 @@ function AssignmentPanel({ ticket, staff }) {
           {assignable.map((u) => (
             <div key={u.id} className="flex items-center justify-between gap-2 text-xs">
               <span className="text-gray-700 truncate">{u.name}</span>
-              <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${AVAIL_COLORS[u.availability_status] || AVAIL_COLORS.offline}`}>
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${AVAIL_COLORS[u.availability_status] || AVAIL_COLORS.offline}`}
+              >
                 {u.availability_status}
               </span>
             </div>
@@ -533,10 +656,172 @@ function AssignmentPanel({ ticket, staff }) {
   );
 }
 
+// ─── Site visit toggle + dispatch panel ───────────────────────────────────────
+
+// NUMERIC columns arrive as strings; null means "not recorded", never 0
+const km = (v) => (v == null ? '—' : `${Number(v).toFixed(2)} km`);
+const when = (v) => (v ? format(new Date(v), 'MMM d, HH:mm') : '—');
+
+function SiteVisitToggle({ ticket }) {
+  const fetcher = useFetcher();
+  const checked =
+    fetcher.formData?.get('requires_onsite') != null
+      ? fetcher.formData.get('requires_onsite') === 'true'
+      : !!ticket.requires_onsite;
+  return (
+    <fetcher.Form method="post" className="card p-4">
+      <input type="hidden" name="_intent" value="set_onsite" />
+      <input type="hidden" name="requires_onsite" value={String(!checked)} />
+      <label className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer">
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={(e) => fetcher.submit(e.currentTarget.form)}
+          className="w-4 h-4 accent-blue-600"
+        />
+        Requires a site visit
+      </label>
+      {fetcher.data?.error && fetcher.data?.intent === 'set_onsite' && (
+        <p className="mt-2 text-xs text-red-600">{fetcher.data.error}</p>
+      )}
+    </fetcher.Form>
+  );
+}
+
+function DispatchPanel({ dispatch, isStaff, canViewFiles }) {
+  if (!dispatch) return null;
+  const rows = [
+    { label: 'State', value: String(dispatch.state ?? '—').replace(/_/g, ' ') },
+    { label: 'Technician', value: dispatch.technician_name || '—' },
+    { label: 'En route', value: when(dispatch.en_route_at) },
+    { label: 'On site', value: when(dispatch.on_site_at) },
+  ];
+  // Requesters get a trimmed record with no distance keys
+  if (isStaff) {
+    rows.push(
+      { label: 'Travel distance', value: km(dispatch.travel_km) },
+      {
+        label: 'Since previous job',
+        value: dispatch.prev_ticket_id
+          ? `${km(dispatch.chain_km)} (from #${dispatch.prev_ticket_id})`
+          : km(dispatch.chain_km),
+      }
+    );
+  }
+  return (
+    <div className="card p-5 space-y-3">
+      <h3 className="text-sm font-semibold text-gray-700">Site Visit</h3>
+      {rows.map(({ label, value }) => (
+        <div key={label} className="flex items-start justify-between gap-2">
+          <span className="text-xs text-gray-500 shrink-0">{label}</span>
+          <span className="text-xs text-gray-800 text-right font-medium">{value}</span>
+        </div>
+      ))}
+      {isStaff && dispatch.distance_verified === false && (
+        <p className="text-xs text-amber-600">
+          Estimate only: GPS was not verified
+          {dispatch.travel_method ? ` (${dispatch.travel_method})` : ''}.
+        </p>
+      )}
+      {isStaff && dispatch.work_performed && (
+        <div className="space-y-2 border-t border-gray-100 pt-3">
+          <h3 className="text-sm font-semibold text-gray-700">Closeout</h3>
+          {[
+            ['Work performed', dispatch.work_performed],
+            ['Root cause', dispatch.root_cause],
+            ['Recommendations', dispatch.recommendations],
+            [
+              'Follow-up',
+              dispatch.follow_up_required ? dispatch.follow_up_notes || 'Required' : null,
+            ],
+          ]
+            .filter(([, v]) => v)
+            .map(([label, v]) => (
+              <div key={label}>
+                <p className="text-xs text-gray-500">{label}</p>
+                <p className="text-sm text-gray-800 whitespace-pre-wrap">{v}</p>
+              </div>
+            ))}
+          {(dispatch.parts ?? []).length > 0 && (
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="text-left text-gray-500">
+                  <th className="py-1">Part</th>
+                  <th className="py-1">Number</th>
+                  <th className="py-1 text-right">Qty</th>
+                </tr>
+              </thead>
+              <tbody>
+                {dispatch.parts.map((p) => (
+                  <tr key={p.id} className="border-t border-gray-50">
+                    <td className="py-1">{p.part_name}</td>
+                    <td className="py-1">{p.part_number || '—'}</td>
+                    <td className="py-1 text-right">
+                      {Number(p.quantity)} {p.unit}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {canViewFiles && (
+            <>
+              <div className="flex flex-wrap gap-2">
+                {(dispatch.attachments ?? [])
+                  .filter((a) => a.kind === 'photo')
+                  .map((a) => (
+                    <a
+                      key={a.id}
+                      href={`/api/dispatch/attachments/${a.id}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <img
+                        src={`/api/dispatch/attachments/${a.id}`}
+                        alt={a.caption || 'Site photo'}
+                        className="w-20 h-20 object-cover rounded border border-gray-200"
+                      />
+                    </a>
+                  ))}
+              </div>
+              {(dispatch.attachments ?? [])
+                .filter((a) => a.kind === 'signature')
+                .map((a) => (
+                  <div key={a.id}>
+                    <img
+                      src={`/api/dispatch/attachments/${a.id}`}
+                      alt="Customer signature"
+                      className="h-20 bg-white border border-gray-200 rounded"
+                    />
+                  </div>
+                ))}
+            </>
+          )}
+          {!canViewFiles && (
+            <p className="text-xs text-gray-500">
+              Photos and signature are visible to the assigned technician and dispatchers.
+            </p>
+          )}
+          {dispatch.customer_name && (
+            <p className="text-xs text-gray-500">Signed by {dispatch.customer_name}</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ─── Main page ────────────────────────────────────────────────────────────────
 
 export function TicketDetailPage() {
-  const { timeEntries = [], totalMinutes = 0, linkedProblems = [], staff = [], ...ticket } = useLoaderData();
+  const {
+    timeEntries = [],
+    totalMinutes = 0,
+    linkedProblems = [],
+    staff = [],
+    dispatch = null,
+    ...ticket
+  } = useLoaderData();
   const closeFetcher = useFetcher();
   const commentFetcher = useFetcher();
   const commentRef = useRef(null);
@@ -575,23 +860,45 @@ export function TicketDetailPage() {
           <div className="flex items-center gap-2">
             {userCanEscalate && (
               <button type="button" onClick={() => setShowEscalate(true)} className="btn-secondary">
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4" /></svg>
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={2}
+                    d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4"
+                  />
+                </svg>
                 Escalate
               </button>
             )}
             {userCanResolve && (
               <button type="button" onClick={() => setShowResolve(true)} className="btn-primary">
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={2}
+                    d="M5 13l4 4L19 7"
+                  />
+                </svg>
                 Resolve
               </button>
             )}
             {userCanClose && (
               <closeFetcher.Form method="post">
                 <input type="hidden" name="_intent" value="close" />
-                <button type="submit" className="btn btn-secondary" disabled={closeFetcher.state !== 'idle'}>Close Ticket</button>
+                <button
+                  type="submit"
+                  className="btn btn-secondary"
+                  disabled={closeFetcher.state !== 'idle'}
+                >
+                  Close Ticket
+                </button>
               </closeFetcher.Form>
             )}
-            <Link to="/tickets" className="btn-ghost">← Back</Link>
+            <Link to="/tickets" className="btn-ghost">
+              ← Back
+            </Link>
           </div>
         }
       />
@@ -634,15 +941,36 @@ export function TicketDetailPage() {
             {ticket.resolution_notes && (
               <div className="mt-4 bg-emerald-50 border border-emerald-200 rounded-lg p-4">
                 <p className="text-xs font-semibold text-emerald-700 mb-1">Resolution</p>
-                <p className="text-sm text-emerald-800 whitespace-pre-wrap">{ticket.resolution_notes}</p>
+                <p className="text-sm text-emerald-800 whitespace-pre-wrap">
+                  {ticket.resolution_notes}
+                </p>
               </div>
             )}
 
             {ticket.kbArticle && (
               <div className="mt-4 bg-blue-50 border border-blue-100 rounded-lg p-3 flex items-center gap-3">
-                <svg className="w-4 h-4 text-blue-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.746 0 3.332.477 4.5 1.253v13C19.832 18.477 18.246 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" /></svg>
-                <span className="text-sm text-blue-700 flex-1">KB Article: <strong>{ticket.kbArticle.title}</strong></span>
-                <Link to={`/kb/${ticket.kbArticle.id}`} className="text-xs text-blue-600 font-medium hover:underline">View →</Link>
+                <svg
+                  className="w-4 h-4 text-blue-500 shrink-0"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={2}
+                    d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.746 0 3.332.477 4.5 1.253v13C19.832 18.477 18.246 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"
+                  />
+                </svg>
+                <span className="text-sm text-blue-700 flex-1">
+                  KB Article: <strong>{ticket.kbArticle.title}</strong>
+                </span>
+                <Link
+                  to={`/kb/${ticket.kbArticle.id}`}
+                  className="text-xs text-blue-600 font-medium hover:underline"
+                >
+                  View →
+                </Link>
               </div>
             )}
           </div>
@@ -658,7 +986,9 @@ export function TicketDetailPage() {
                 {ticket.escalations.map((e) => (
                   <div key={e.id} className="bg-purple-50 border border-purple-100 rounded-lg p-4">
                     <div className="flex items-center justify-between text-xs text-purple-600 mb-1">
-                      <span className="font-medium">{e.escalated_by} → {e.escalated_to_team}</span>
+                      <span className="font-medium">
+                        {e.escalated_by} → {e.escalated_to_team}
+                      </span>
                       <span>{format(new Date(e.escalated_at), 'MMM d, HH:mm')}</span>
                     </div>
                     <p className="text-sm text-purple-900">{e.reason}</p>
@@ -682,7 +1012,9 @@ export function TicketDetailPage() {
               )}
             </h3>
             <div className="space-y-4 mb-5">
-              {ticket.comments?.length === 0 && <p className="text-sm text-gray-400">No activity yet.</p>}
+              {ticket.comments?.length === 0 && (
+                <p className="text-sm text-gray-400">No activity yet.</p>
+              )}
               {ticket.comments?.map((c) => (
                 <div key={c.id} className={`flex gap-3 ${c.is_internal ? 'opacity-70' : ''}`}>
                   <div className="w-7 h-7 bg-gray-200 rounded-full flex items-center justify-center text-xs font-semibold text-gray-600 shrink-0 mt-0.5">
@@ -691,18 +1023,35 @@ export function TicketDetailPage() {
                   <div className="flex-1">
                     <div className="flex items-center gap-2 mb-1">
                       <span className="text-xs font-medium text-gray-700">{c.author}</span>
-                      {c.is_internal && <span className="badge bg-gray-100 text-gray-500">Internal</span>}
-                      <span className="text-xs text-gray-400">{formatDistanceToNow(new Date(c.created_at), { addSuffix: true })}</span>
+                      {c.is_internal && (
+                        <span className="badge bg-gray-100 text-gray-500">Internal</span>
+                      )}
+                      <span className="text-xs text-gray-400">
+                        {formatDistanceToNow(new Date(c.created_at), { addSuffix: true })}
+                      </span>
                     </div>
-                    <p className="text-sm text-gray-700 bg-gray-50 rounded-lg px-3 py-2">{c.body}</p>
+                    <p className="text-sm text-gray-700 bg-gray-50 rounded-lg px-3 py-2">
+                      {c.body}
+                    </p>
                   </div>
                 </div>
               ))}
             </div>
             <commentFetcher.Form method="post" className="flex gap-3">
               <input type="hidden" name="_intent" value="comment" />
-              <textarea ref={commentRef} name="body" className="input flex-1 min-h-[72px] resize-none" placeholder="Add a note or update…" />
-              <button type="submit" disabled={commentFetcher.state !== 'idle'} className="btn-primary self-end">Post</button>
+              <textarea
+                ref={commentRef}
+                name="body"
+                className="input flex-1 min-h-[72px] resize-none"
+                placeholder="Add a note or update…"
+              />
+              <button
+                type="submit"
+                disabled={commentFetcher.state !== 'idle'}
+                className="btn-primary self-end"
+              >
+                Post
+              </button>
             </commentFetcher.Form>
           </div>
         </div>
@@ -729,12 +1078,16 @@ export function TicketDetailPage() {
             <div className="border-t border-gray-100 pt-3 space-y-2">
               <div className="flex justify-between">
                 <span className="text-xs text-gray-500">Opened</span>
-                <span className="text-xs text-gray-700">{format(new Date(ticket.created_at), 'MMM d, yyyy HH:mm')}</span>
+                <span className="text-xs text-gray-700">
+                  {format(new Date(ticket.created_at), 'MMM d, yyyy HH:mm')}
+                </span>
               </div>
               {ticket.resolved_at && (
                 <div className="flex justify-between">
                   <span className="text-xs text-gray-500">Resolved</span>
-                  <span className="text-xs text-gray-700">{format(new Date(ticket.resolved_at), 'MMM d, yyyy HH:mm')}</span>
+                  <span className="text-xs text-gray-700">
+                    {format(new Date(ticket.resolved_at), 'MMM d, yyyy HH:mm')}
+                  </span>
                 </div>
               )}
             </div>
@@ -743,6 +1096,17 @@ export function TicketDetailPage() {
           {/* Assignment panel (admin/manager) */}
           {canAssign && <AssignmentPanel ticket={ticket} staff={staff} />}
 
+          {/* Site visit toggle (dispatchers, matching who may PATCH it) + read-only dispatch panel */}
+          {CAN_DISPATCH.includes(role) && <SiteVisitToggle ticket={ticket} />}
+          <DispatchPanel
+            dispatch={dispatch}
+            isStaff={isStaff}
+            canViewFiles={
+              ['admin', 'manager', 'agent'].includes(role) ||
+              (isStaff && dispatch?.technician_user_id === user?.userId)
+            }
+          />
+
           {/* SLA card */}
           {!isResolved && ticket.sla && (
             <div className="card p-5">
@@ -750,10 +1114,15 @@ export function TicketDetailPage() {
               <SlaBadge sla={ticket.sla} />
               <div className="mt-3">
                 <SlaBar sla={ticket.sla} />
-                <p className="mt-1 text-xs text-gray-400">{ticket.sla.percentElapsed}% of SLA elapsed</p>
+                <p className="mt-1 text-xs text-gray-400">
+                  {ticket.sla.percentElapsed}% of SLA elapsed
+                </p>
               </div>
               <p className="mt-3 text-xs text-gray-500">
-                Target: {ticket.sla_minutes >= 60 ? `${ticket.sla_minutes / 60}h` : `${ticket.sla_minutes}m`}
+                Target:{' '}
+                {ticket.sla_minutes >= 60
+                  ? `${ticket.sla_minutes / 60}h`
+                  : `${ticket.sla_minutes}m`}
               </p>
             </div>
           )}
@@ -763,8 +1132,14 @@ export function TicketDetailPage() {
             <div className="card p-5 border-purple-100 bg-purple-50">
               <h3 className="text-sm font-semibold text-purple-800 mb-1">Escalation Routing</h3>
               <p className="text-xs text-purple-600 mb-1">Based on category, routes to:</p>
-              <p className="text-sm font-medium text-purple-900">{ticket.suggestedEscalationTeam}</p>
-              <button type="button" onClick={() => setShowEscalate(true)} className="mt-3 w-full btn bg-purple-600 text-white hover:bg-purple-700 text-xs">
+              <p className="text-sm font-medium text-purple-900">
+                {ticket.suggestedEscalationTeam}
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowEscalate(true)}
+                className="mt-3 w-full btn bg-purple-600 text-white hover:bg-purple-700 text-xs"
+              >
                 Escalate Now
               </button>
             </div>
@@ -773,12 +1148,32 @@ export function TicketDetailPage() {
           {/* Change Request link */}
           {isStaff && (
             <div className="card p-4">
-              <Link to={`/changes?ticket=${ticket.id}`} className="flex items-center gap-2 text-sm text-blue-600 hover:text-blue-800">
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01" /></svg>
+              <Link
+                to={`/changes?ticket=${ticket.id}`}
+                className="flex items-center gap-2 text-sm text-blue-600 hover:text-blue-800"
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={2}
+                    d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01"
+                  />
+                </svg>
                 Create Change Request
               </Link>
-              <Link to={`/problems`} className="flex items-center gap-2 text-sm text-orange-600 hover:text-orange-800 mt-2">
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
+              <Link
+                to={`/problems`}
+                className="flex items-center gap-2 text-sm text-orange-600 hover:text-orange-800 mt-2"
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={2}
+                    d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
+                  />
+                </svg>
                 Link to Problem
               </Link>
             </div>

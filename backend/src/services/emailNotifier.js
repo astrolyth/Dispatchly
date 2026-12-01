@@ -44,16 +44,16 @@ const APP_URL = process.env.APP_URL || 'http://localhost:5173';
 // ─── Notification type → email subject prefix ────────────────────────────────
 
 const SUBJECT_PREFIX = {
-  new_ticket:       '🆕 New Ticket',
-  ticket_updated:   '📝 Ticket Updated',
-  ticket_assigned:  '👤 Ticket Assigned',
-  ticket_replied:   '💬 New Reply',
+  new_ticket: '🆕 New Ticket',
+  ticket_updated: '📝 Ticket Updated',
+  ticket_assigned: '👤 Ticket Assigned',
+  ticket_replied: '💬 New Reply',
   ticket_escalated: '🔺 Ticket Escalated',
-  sla_at_risk:      '⚠️ SLA At Risk',
-  sla_breached:     '🚨 SLA Breached',
-  auto_escalated:   '🚨 Auto-Escalated',
-  approval_needed:  '✅ Approval Required',
-  approval_resolved:'✅ Approval Decision',
+  sla_at_risk: '⚠️ SLA At Risk',
+  sla_breached: '🚨 SLA Breached',
+  auto_escalated: '🚨 Auto-Escalated',
+  approval_needed: '✅ Approval Required',
+  approval_resolved: '✅ Approval Decision',
 };
 
 // ─── HTML template ────────────────────────────────────────────────────────────
@@ -67,14 +67,15 @@ const escapeHtml = (s) =>
 
 function buildHtml({ message, ticketId, ticketTitle, type }) {
   const ticketLink = ticketId ? `${APP_URL}/tickets/${ticketId}` : null;
-  const priorityColor = {
-    sla_breached: '#dc2626',
-    auto_escalated: '#dc2626',
-    sla_at_risk: '#d97706',
-    ticket_escalated: '#7c3aed',
-    new_ticket: '#2563eb',
-    approval_needed: '#d97706',
-  }[type] || '#374151';
+  const priorityColor =
+    {
+      sla_breached: '#dc2626',
+      auto_escalated: '#dc2626',
+      sla_at_risk: '#d97706',
+      ticket_escalated: '#7c3aed',
+      new_ticket: '#2563eb',
+      approval_needed: '#d97706',
+    }[type] || '#374151';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -109,7 +110,9 @@ function buildHtml({ message, ticketId, ticketTitle, type }) {
             <td style="padding:28px 28px 20px;">
               <p style="margin:0;font-size:15px;color:#111827;line-height:1.6;">${escapeHtml(message)}</p>
 
-              ${ticketId && ticketTitle ? `
+              ${
+                ticketId && ticketTitle
+                  ? `
               <table width="100%" cellpadding="0" cellspacing="0" style="margin-top:20px;border:1px solid #e5e7eb;border-radius:8px;overflow:hidden;">
                 <tr>
                   <td style="padding:14px 16px;background:#f9fafb;">
@@ -118,9 +121,13 @@ function buildHtml({ message, ticketId, ticketTitle, type }) {
                   </td>
                 </tr>
               </table>
-              ` : ''}
+              `
+                  : ''
+              }
 
-              ${ticketLink ? `
+              ${
+                ticketLink
+                  ? `
               <table cellpadding="0" cellspacing="0" style="margin-top:20px;">
                 <tr>
                   <td style="background:#2563eb;border-radius:8px;">
@@ -128,7 +135,9 @@ function buildHtml({ message, ticketId, ticketTitle, type }) {
                   </td>
                 </tr>
               </table>
-              ` : ''}
+              `
+                  : ''
+              }
             </td>
           </tr>
 

@@ -12,10 +12,15 @@ const {
 const { requireAuth, requireRole } = require('../middleware/auth');
 
 const router = Router();
+require('../middleware/idParams').guardIdParams(router);
 router.use(requireAuth);
 
 // Staff listing — admin + manager can access
-router.get('/staff', requireRole('admin', 'manager', 'agent', 'technician', 'specialist'), getStaff);
+router.get(
+  '/staff',
+  requireRole('admin', 'manager', 'agent', 'technician', 'specialist'),
+  getStaff
+);
 
 // Own availability update — any authenticated staff
 router.patch('/me/availability', updateAvailability);

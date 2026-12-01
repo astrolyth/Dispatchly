@@ -85,7 +85,15 @@ async function getProblem(req, res, next) {
 
 async function updateProblem(req, res, next) {
   try {
-    const ALLOWED = ['title', 'description', 'status', 'root_cause', 'workaround', 'resolution', 'assigned_to_user_id'];
+    const ALLOWED = [
+      'title',
+      'description',
+      'status',
+      'root_cause',
+      'workaround',
+      'resolution',
+      'assigned_to_user_id',
+    ];
     const sets = [];
     const values = [];
 
@@ -144,10 +152,10 @@ async function linkTickets(req, res, next) {
 
 async function unlinkTicket(req, res, next) {
   try {
-    await pool.query(
-      'DELETE FROM problem_tickets WHERE problem_id = $1 AND ticket_id = $2',
-      [req.params.id, req.params.ticketId]
-    );
+    await pool.query('DELETE FROM problem_tickets WHERE problem_id = $1 AND ticket_id = $2', [
+      req.params.id,
+      req.params.ticketId,
+    ]);
     res.json({ ok: true });
   } catch (err) {
     next(err);
@@ -175,7 +183,8 @@ async function resolveProblem(req, res, next) {
       );
       if (!updated) return null;
 
-      const resolveMsg = `Auto-resolved: linked Problem #${updated.id} was resolved. ${resolution ? `Resolution: ${resolution}` : ''}`.trim();
+      const resolveMsg =
+        `Auto-resolved: linked Problem #${updated.id} was resolved. ${resolution ? `Resolution: ${resolution}` : ''}`.trim();
       const { rows: tickets } = await client.query(
         `UPDATE tickets t
            SET status = 'Resolved', resolution_notes = $1, resolved_at = NOW(), updated_at = NOW()
@@ -202,7 +211,9 @@ async function resolveProblem(req, res, next) {
     });
 
     if (!result) {
-      const { rowCount } = await pool.query('SELECT 1 FROM problems WHERE id = $1', [req.params.id]);
+      const { rowCount } = await pool.query('SELECT 1 FROM problems WHERE id = $1', [
+        req.params.id,
+      ]);
       return rowCount
         ? res.status(400).json({ error: 'Problem is already resolved' })
         : res.status(404).json({ error: 'Problem not found' });

@@ -47,10 +47,9 @@ async function notify(userId, ticketId, type, message) {
     // Look up ticket title for richer email subject/body
     let ticketTitle = null;
     if (ticketId) {
-      const { rows: tRows } = await pool.query(
-        'SELECT title FROM tickets WHERE id = $1',
-        [ticketId]
-      );
+      const { rows: tRows } = await pool.query('SELECT title FROM tickets WHERE id = $1', [
+        ticketId,
+      ]);
       ticketTitle = tRows[0]?.title ?? null;
     }
 

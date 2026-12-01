@@ -25,9 +25,15 @@ async function getChanges(_req, res, next) {
 async function createChange(req, res, next) {
   try {
     const {
-      title, description, type = 'Normal', risk_level = 'Medium',
-      implementation_plan, rollback_plan, affected_systems,
-      maintenance_window_start, maintenance_window_end,
+      title,
+      description,
+      type = 'Normal',
+      risk_level = 'Medium',
+      implementation_plan,
+      rollback_plan,
+      affected_systems,
+      maintenance_window_start,
+      maintenance_window_end,
     } = req.body;
 
     if (!title || !description) {
@@ -43,9 +49,15 @@ async function createChange(req, res, next) {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
        RETURNING *`,
       [
-        title, description, type, risk_level,
-        implementation_plan || null, rollback_plan || null, affected_systems || null,
-        maintenance_window_start || null, maintenance_window_end || null,
+        title,
+        description,
+        type,
+        risk_level,
+        implementation_plan || null,
+        rollback_plan || null,
+        affected_systems || null,
+        maintenance_window_start || null,
+        maintenance_window_end || null,
         req.user.userId,
       ]
     );
@@ -137,8 +149,15 @@ async function updateChange(req, res, next) {
     }
 
     const ALLOWED = [
-      'title', 'description', 'type', 'risk_level', 'implementation_plan',
-      'rollback_plan', 'affected_systems', 'maintenance_window_start', 'maintenance_window_end',
+      'title',
+      'description',
+      'type',
+      'risk_level',
+      'implementation_plan',
+      'rollback_plan',
+      'affected_systems',
+      'maintenance_window_start',
+      'maintenance_window_end',
     ];
     const sets = [];
     const values = [];
@@ -330,6 +349,12 @@ async function linkChangeTickets(req, res, next) {
 }
 
 module.exports = {
-  getChanges, createChange, getChange, updateChange,
-  submitChange, approveChange, rejectChange, linkChangeTickets,
+  getChanges,
+  createChange,
+  getChange,
+  updateChange,
+  submitChange,
+  approveChange,
+  rejectChange,
+  linkChangeTickets,
 };
