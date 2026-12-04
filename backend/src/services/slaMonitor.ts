@@ -13,7 +13,7 @@
 import cron from 'node-cron';
 import pool from '../db/pool.ts';
 import { computeSla, computeTicketSla, setBusinessHoursConfig } from '../utils/sla.ts';
-import { managerIds, notify, notifyMany, shortTitle } from './notifier.ts';
+import { managerIds, notifyMany, shortTitle } from './notifier.ts';
 import { ESCALATION_TEAMS } from '../config/constants.ts';
 import { backfillRoadDistances } from './roadBackfill.ts';
 import { recordAudit } from './audit.ts';
@@ -69,13 +69,14 @@ async function checkPrimarySlas(managerIds: number[]) {
   const { rows } = await pool.query<
     TicketRow & { assigned_user_id: number | null; fired_alerts: string[] }
   >(`
-    SELECT t.id, t.title, t.status, t.category, t.priority, t.created_at, t.sla_minutes,
+    SELECT t.id, t.title, t.status, t.category, t.priority, t.created_at, t.sla_minutes, t.sla_paused_minutes,
            u.id AS assigned_user_id,
            COALESCE((SELECT array_agg(a.alert_type) FROM sla_alerts a WHERE a.ticket_id = t.id), '{}') AS fired_alerts
     FROM   tickets t
     LEFT   JOIN users u ON u.id = t.assigned_to_user_id
     WHERE  t.status NOT IN ('Resolved','Closed','Pending Approval')
       AND  t.sla_minutes IS NOT NULL
+      AND  t.sla_paused_at IS NULL
       AND  t.created_at <= NOW() - make_interval(secs => t.sla_minutes * 60 * 0.745)
   `);
   const tickets = rows.filter((t) => needsSlaCheck(t, t.fired_alerts));

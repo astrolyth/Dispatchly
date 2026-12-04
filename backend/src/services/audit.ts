@@ -12,10 +12,12 @@ type Db = { query: (sql: string, values: unknown[]) => Promise<unknown> };
 const asText = (v: unknown) => (v == null ? null : v instanceof Date ? v.toISOString() : String(v));
 
 /** Fields whose value differs between before and after, values as text (null stays null). */
-function diffFields(before: Record<string, unknown>, after: Record<string, unknown>, fields: string[]) {
+function diffFields(before: object, after: object, fields: string[]) {
+  // Any row object; fields are read by name.
+  const [b, a] = [before as Record<string, unknown>, after as Record<string, unknown>];
   const changes: FieldChange[] = [];
   for (const field of fields) {
-    const [o, n] = [asText(before[field]), asText(after[field])];
+    const [o, n] = [asText(b[field]), asText(a[field])];
     if (o !== n) changes.push({ field, old: o, new: n });
   }
   return changes;

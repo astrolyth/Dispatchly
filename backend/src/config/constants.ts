@@ -24,7 +24,12 @@ const TICKET_STATUSES = [
   'Resolved',
   'Closed',
   'Pending Approval',
+  'Pending Customer',
+  'On Hold',
 ] as const;
+
+// Statuses that stop the SLA clock. Resolved/Closed pause too, so a reopen resumes instead of breaching.
+const PAUSED_STATUSES: readonly string[] = ['Pending Customer', 'On Hold', 'Resolved', 'Closed'];
 const TICKET_TYPES = ['Incident', 'Service Request'] as const;
 const TICKET_PRIORITIES = ['P1', 'P2', 'P3', 'P4'] as const;
 
@@ -86,6 +91,7 @@ export {
   SLA_MINUTES,
   ESCALATION_TEAMS,
   TICKET_STATUSES,
+  PAUSED_STATUSES,
   TICKET_TYPES,
   TICKET_PRIORITIES,
   ROLES,

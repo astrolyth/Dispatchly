@@ -1,10 +1,17 @@
 import { ESCALATION_TEAMS } from '../config/constants.ts';
-import type {
-  BusinessHoursConfigRow,
-  SlaDefinitionRow,
-  TicketRow,
-  TicketSlaRow,
-} from '../types.ts';
+import type { BusinessHoursConfigRow, SlaDefinitionRow, TicketPriority, TicketStatus } from '../types.ts';
+
+type When = Date | string;
+
+/** What computeSla reads from a ticket row (pause fields default to "never paused"). */
+export interface SlaTicket {
+  status: TicketStatus;
+  priority: TicketPriority;
+  created_at: When;
+  sla_minutes: number;
+  sla_paused_at?: When | null;
+  sla_paused_minutes?: number | null;
+}
 
 export interface BizHoursConfig {
   startHour: number;
@@ -30,6 +37,7 @@ export type SlaResult =
       elapsedMinutes: number;
       isBusinessHours: boolean;
       isPaused: boolean;
+      pauseReason: string | null; // the ticket status that stopped the clock, e.g. 'Pending Customer'
     };
 
 // ─── Business Hours Configuration ────────────────────────────────────────────
@@ -155,6 +163,13 @@ function businessMinutesElapsed(
 // P3 / P4 = standard / low  — SLA clock pauses outside business hours
 const BUSINESS_HOURS_PRIORITIES = new Set(['P3', 'P4']);
 
+/** SLA clock minutes between two instants: business minutes for P3/P4, wall-clock minutes otherwise. */
+function slaClockMinutes(ticket: Pick<SlaTicket, 'priority'>, start: When, end: When, config = _bizHoursConfig) {
+  return BUSINESS_HOURS_PRIORITIES.has(ticket.priority)
+    ? businessMinutesElapsed(start, end, config)
+    : (new Date(end).getTime() - new Date(start).getTime()) / 60000;
+}
+
 // ─── Core SLA computation ────────────────────────────────────────────────────
 
 /**
@@ -165,10 +180,7 @@ const BUSINESS_HOURS_PRIORITIES = new Set(['P3', 'P4']);
  * @param {object} [bizConfig]  Override business hours config (optional)
  * @returns {{ status, minutesRemaining, percentElapsed, pct, elapsedMinutes, isBusinessHours }}
  */
-function computeSla(
-  ticket: Pick<TicketRow, 'status' | 'priority' | 'created_at' | 'sla_minutes'>,
-  bizConfig?: BizHoursConfig
-): SlaResult {
+function computeSla(ticket: SlaTicket, bizConfig?: BizHoursConfig, now = new Date()): SlaResult {
   const config = bizConfig ?? _bizHoursConfig;
 
   if (['Resolved', 'Closed'].includes(ticket.status)) {
@@ -182,21 +194,18 @@ function computeSla(
     };
   }
 
-  const now = new Date();
-  const createdAt = new Date(ticket.created_at);
   const total = ticket.sla_minutes;
-
-  // Choose clock type based on priority
   const useBusinessHours = BUSINESS_HOURS_PRIORITIES.has(ticket.priority);
-  const elapsed = useBusinessHours
-    ? businessMinutesElapsed(createdAt, now, config)
-    : (now.getTime() - createdAt.getTime()) / 60000;
+  // While paused the clock stops at sla_paused_at; time spent in earlier pauses is subtracted.
+  const pausedAt = ticket.sla_paused_at ?? null;
+  const elapsed =
+    slaClockMinutes(ticket, ticket.created_at, pausedAt ?? now, config) - (ticket.sla_paused_minutes ?? 0);
 
   const remaining = total - elapsed;
   const pct = total > 0 ? Math.min(200, (elapsed / total) * 100) : 0; // cap at 200% for display
 
   // Determine if we're currently in business hours
-  const isInBizHours = isCurrentlyInBusinessHours(config);
+  const isInBizHours = isCurrentlyInBusinessHours(config, now);
 
   return {
     status: remaining < 0 ? 'Breached' : pct >= 75 ? 'At Risk' : 'On Track',
@@ -205,7 +214,8 @@ function computeSla(
     pct: Math.round(pct),
     elapsedMinutes: Math.round(elapsed),
     isBusinessHours: useBusinessHours,
-    isPaused: useBusinessHours && !isInBizHours,
+    isPaused: pausedAt !== null || (useBusinessHours && !isInBizHours),
+    pauseReason: pausedAt !== null ? ticket.status : null,
   };
 }
 
@@ -228,15 +238,18 @@ function isCurrentlyInBusinessHours(config = _bizHoursConfig, now = new Date()) 
  * @returns {{ elapsed, remaining, pct, status }}
  */
 function computeTicketSla(
-  ticketSla: Pick<TicketSlaRow, 'started_at'>,
-  slaDef: Pick<SlaDefinitionRow, 'target_minutes' | 'applies_business_hours'>
+  ticketSla: { started_at: When; paused_at?: When | null; paused_minutes?: number | null },
+  slaDef: Pick<SlaDefinitionRow, 'target_minutes' | 'applies_business_hours'>,
+  now = new Date()
 ) {
-  const now = new Date();
   const config = slaDef.applies_business_hours ? _bizHoursConfig : null;
+  const end = ticketSla.paused_at ?? now; // frozen while paused
 
-  const elapsed = config
-    ? businessMinutesElapsed(ticketSla.started_at, now, config)
-    : (now.getTime() - new Date(ticketSla.started_at).getTime()) / 60000;
+  const elapsed =
+    (config
+      ? businessMinutesElapsed(ticketSla.started_at, end, config)
+      : (new Date(end).getTime() - new Date(ticketSla.started_at).getTime()) / 60000) -
+    (ticketSla.paused_minutes ?? 0);
 
   const remaining = slaDef.target_minutes - elapsed;
   const pct =
@@ -255,7 +268,7 @@ function computeTicketSla(
 /**
  * Attach computed SLA + suggested escalation team to a ticket row.
  */
-function enrich<T extends Parameters<typeof computeSla>[0] & Pick<TicketRow, 'category'>>(
+function enrich<T extends SlaTicket & { category: string | null }>(
   ticket: T
 ) {
   return {
@@ -268,6 +281,7 @@ function enrich<T extends Parameters<typeof computeSla>[0] & Pick<TicketRow, 'ca
 export {
   computeSla,
   computeTicketSla,
+  slaClockMinutes,
   enrich,
   businessMinutesElapsed,
   isCurrentlyInBusinessHours,

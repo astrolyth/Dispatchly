@@ -7,7 +7,7 @@ import { SlaBar } from '../components/ui/SlaBar';
 import { REQUESTER_ROLES, useCurrentUser } from '../context/AuthContext';
 import type { TicketList } from '../types';
 
-const STATUSES = ['New', 'In Progress', 'Escalated', 'Resolved', 'Closed'];
+const STATUSES = ['New', 'In Progress', 'Pending Customer', 'On Hold', 'Escalated', 'Resolved', 'Closed'];
 const PRIORITIES = ['P1', 'P2', 'P3', 'P4'];
 const TYPES = ['Incident', 'Service Request'];
 const CATEGORIES = ['Network', 'Clinical Application', 'Hardware', 'Software', 'Account Access'];

@@ -4,6 +4,7 @@ import { createApp } from './app.ts';
 import * as emailPoller     from './services/emailPoller.ts';
 import * as slaMonitor      from './services/slaMonitor.ts';
 import * as scheduleManager from './services/scheduleManager.ts';
+import * as autoClose       from './services/autoClose.ts';
 
 const PORT = process.env.PORT || 3001;
 
@@ -22,4 +23,5 @@ createApp().listen(PORT, async () => {
   slaMonitor.start();
   emailPoller.start();
   scheduleManager.start(); // auto status transitions every minute
+  autoClose.start();       // hourly: close stale Resolved tickets
 });

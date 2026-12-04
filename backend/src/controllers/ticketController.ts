@@ -1,18 +1,18 @@
 import pool from '../db/pool.ts';
-import { SLA_MINUTES, ESCALATION_TEAMS, REQUESTER_ROLES } from '../config/constants.ts';
+import { SLA_MINUTES, ESCALATION_TEAMS, REQUESTER_ROLES, STAFF_ROLES } from '../config/constants.ts';
+import { autoCloseDays } from '../services/autoClose.ts';
 import { enrich } from '../utils/sla.ts';
 import { getCurrentOncallUser } from './oncallController.ts';
 import { managerIds, notify, notifyMany, shortTitle } from '../services/notifier.ts';
 import { autoAssign } from '../services/skillsRouter.ts';
-import { onTicketResolved } from '../services/scheduleManager.ts';
 import {
   canViewTicket,
   ticketVisibilityFilter,
-  allowedTicketFields,
   formFlag,
 } from '../utils/ticketAccess.ts';
 import { withTransaction } from '../db/tx.ts';
-import { diffFields, recordAudit } from '../services/audit.ts';
+import { recordAudit } from '../services/audit.ts';
+import { notifyTicketChanges, updateTicketFields } from '../services/ticketUpdates.ts';
 import { authed, type Body, type Handler, type TicketPriority, type TicketRow } from '../types.ts';
 
 /**
@@ -68,16 +68,6 @@ async function spawnTicketSlas(
   } catch (err) {
     console.error('[ticketController] spawnTicketSlas error:', (err as Error).message);
   }
-}
-
-function statusMessage(status: unknown, title: string) {
-  const map: Partial<Record<string, string>> = {
-    'In Progress': `Work has started on your ticket "${title}"`,
-    Resolved: `Your ticket "${title}" has been resolved`,
-    Closed: `Your ticket "${title}" has been closed`,
-    Escalated: `Your ticket "${title}" has been escalated for priority handling`,
-  };
-  return map[String(status)] ?? `Your ticket "${title}" status updated to ${status}`;
 }
 
 // ─── Query helpers ────────────────────────────────────────────────────────────
@@ -388,153 +378,65 @@ const createTicket: Handler = async (req, res, next) => {
 /**
  * PATCH /api/tickets/:id
  */
-// Ticket fields whose old and new values go into the audit log.
-const AUDITED_FIELDS = ['status', 'priority', 'category', 'title', 'assigned_to_user_id', 'kb_article_id'];
-
 const updateTicket: Handler = async (req, res, next) => {
   try {
-    const { role, userId: actorId } = authed(req);
-    const ALLOWED = allowedTicketFields(role);
-    // Form posts can send the string "false", which is truthy: coerce explicitly
-    if (req.body.requires_onsite !== undefined) {
-      req.body.requires_onsite = formFlag(req.body.requires_onsite);
-    }
-    // Clearing the flag hides the ticket from the board and /field — an in-flight visit would be
-    // stranded with no legal next action anywhere. Cancel the dispatch first.
-    if (req.body.requires_onsite === false && ALLOWED.includes('requires_onsite')) {
-      const {
-        rows: [live],
-      } = await pool.query(
-        `SELECT state FROM ticket_dispatch
-         WHERE ticket_id = $1 AND state NOT IN ('closed','cancelled')`,
-        [req.params.id]
-      );
-      if (live) {
-        return res
-          .status(409)
-          .json({ error: `Visit is ${live.state}; cancel the dispatch before clearing this flag` });
-      }
-    }
-
-    const sets = [];
-    const values = [];
-
-    // Auto-timestamps for status transitions
-    if (req.body.status === 'Resolved' && req.body.resolved_at === undefined) {
-      req.body.resolved_at = new Date();
-    }
-    if (req.body.status === 'Closed' && req.body.closed_at === undefined) {
-      req.body.closed_at = new Date();
-    }
-
-    ALLOWED.forEach((key) => {
-      if (req.body[key] !== undefined) {
-        sets.push(`${key} = $${values.length + 1}`);
-        values.push(req.body[key]);
-      }
-    });
-    // The SLA target follows the priority; an unknown priority is rejected by the column CHECK.
-    if (req.body.priority !== undefined && ALLOWED.includes('priority')) {
-      sets.push(`sla_minutes = $${values.length + 1}`);
-      values.push(SLA_MINUTES[req.body.priority as TicketPriority] ?? SLA_MINUTES.P3);
-    }
-
-    if (sets.length === 0) {
-      return res.status(400).json({ error: 'No valid fields to update' });
-    }
-
-    // Fetch current state before update so we can diff what changed
-    const {
-      rows: [oldTicket],
-    } = await pool.query('SELECT * FROM tickets WHERE id = $1', [req.params.id]);
-    if (!oldTicket) return res.status(404).json({ error: 'Ticket not found' });
-
-    sets.push(`updated_at = $${values.length + 1}`);
-    values.push(new Date());
-    values.push(req.params.id); // for WHERE
-
-    const {
-      rows: [ticket],
-    } = await pool.query(
-      `UPDATE tickets SET ${sets.join(', ')}
-       WHERE id = $${values.length}
-       RETURNING *`,
-      values
+    const { userId, name, role } = authed(req);
+    const actor = { userId, name, role };
+    const { before, after } = await withTransaction((client) =>
+      updateTicketFields(client, actor, Number(req.params.id), req.body)
     );
+    await notifyTicketChanges(before, after, actor);
+    res.json(enrich(after));
+  } catch (err) {
+    next(err);
+  }
+};
 
-    if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
-
-    // ── Auto-set assignment_status when assigned_to_user_id changes ─────────
-    if (
-      req.body.assigned_to_user_id !== undefined &&
-      req.body.assigned_to_user_id !== oldTicket.assigned_to_user_id
-    ) {
-      const newStatus = req.body.assigned_to_user_id ? 'pending_acceptance' : 'unassigned';
-      await pool.query('UPDATE tickets SET assignment_status = $1 WHERE id = $2', [
-        newStatus,
-        req.params.id,
-      ]);
-      // Update local copy so notification logic below sees correct state
-      ticket.assignment_status = newStatus;
+/**
+ * POST /api/tickets/:id/reopen { reason } (after requireTicketAccess)
+ * Resolved: anyone who can see the ticket. Closed: staff only, within AUTO_CLOSE_DAYS of resolution.
+ * The SLA clock resumes from where resolving paused it.
+ */
+const reopenTicket: Handler = async (req, res, next) => {
+  try {
+    const reason = typeof req.body.reason === 'string' ? req.body.reason.trim() : '';
+    if (!reason || reason.length > 1000) {
+      return res.status(400).json({ error: 'reason is required (1–1000 characters)' });
     }
+    const { userId, name, role } = authed(req);
+    const ticketId = Number(req.params.id);
+    const httpError = (status: number, message: string) => Object.assign(new Error(message), { status });
 
-    // Long text fields are recorded by name only, so the log never copies their content.
-    const changes = [
-      ...diffFields(oldTicket, ticket, AUDITED_FIELDS),
-      ...diffFields(oldTicket, ticket, ['description', 'resolution_notes']).map((c) => ({ ...c, old: null, new: null })),
-    ];
-    if (changes.length) {
-      await recordAudit(pool, { entityType: 'ticket', entityId: ticket.id, action: 'updated', actor: { userId: actorId, name: authed(req).name }, changes });
-    }
-
-    // ── Notifications ───────────────────────────────────────────────────────
-    const short = shortTitle(ticket.title);
-
-    // Status changed
-    if (req.body.status && req.body.status !== oldTicket.status) {
-      const msg = statusMessage(req.body.status, short);
-      const recipients = new Set<number>();
-      if (ticket.created_by_user_id && ticket.created_by_user_id !== actorId) {
-        recipients.add(ticket.created_by_user_id);
-      }
-      if (ticket.assigned_to_user_id && ticket.assigned_to_user_id !== actorId) {
-        recipients.add(ticket.assigned_to_user_id);
-      }
-      await notifyMany([...recipients], ticket.id, 'ticket_updated', msg);
-    }
-
-    // Assignment changed — notify new assignee
-    if (
-      req.body.assigned_to_user_id !== undefined &&
-      req.body.assigned_to_user_id !== oldTicket.assigned_to_user_id &&
-      ticket.assigned_to_user_id &&
-      ticket.assigned_to_user_id !== actorId
-    ) {
-      await notify(
-        ticket.assigned_to_user_id,
-        ticket.id,
-        'ticket_assigned',
-        `You have been assigned ticket #${ticket.id}: "${short}"`
+    const { before, after } = await withTransaction(async (client) => {
+      const {
+        rows: [t],
+      } = await client.query<Pick<TicketRow, 'status' | 'resolved_at'>>(
+        'SELECT status, resolved_at FROM tickets WHERE id = $1 FOR UPDATE',
+        [ticketId]
       );
-    }
-    // ── End notifications ────────────────────────────────────────────────────
-
-    // Mark all active ticket_slas as 'met' when ticket is resolved/closed
-    if (typeof req.body.status === 'string' && ['Resolved', 'Closed'].includes(req.body.status)) {
-      pool
-        .query(
-          `UPDATE ticket_slas SET status = 'met', met_at = NOW()
-         WHERE ticket_id = $1 AND status = 'active'`,
-          [ticket.id]
-        )
-        .catch(() => {});
-      // Transition assigned agent from busy → available/on_duty
-      if (ticket.assigned_to_user_id) {
-        onTicketResolved(ticket.assigned_to_user_id).catch(() => {});
+      const recentlyClosed =
+        t.status === 'Closed' &&
+        STAFF_ROLES.includes(role) &&
+        t.resolved_at !== null &&
+        Date.now() - new Date(t.resolved_at).getTime() < autoCloseDays() * 86400000;
+      if (t.status !== 'Resolved' && !recentlyClosed) {
+        throw httpError(400, `A ${t.status} ticket cannot be reopened`);
       }
-    }
-
-    res.json(enrich(ticket));
+      // Requesters may not PATCH status, so the change runs with field rights; the audit row keeps the real actor.
+      const result = await updateTicketFields(
+        client,
+        { userId, name, role: 'admin' },
+        ticketId,
+        { status: 'In Progress', resolved_at: null, closed_at: null }
+      );
+      await client.query(
+        `INSERT INTO ticket_comments (ticket_id, author, body, is_internal) VALUES ($1, $2, $3, FALSE)`,
+        [ticketId, name, `Reopened: ${reason}`]
+      );
+      return result;
+    });
+    await notifyTicketChanges(before, after, { userId });
+    res.json(enrich(after));
   } catch (err) {
     next(err);
   }
@@ -880,4 +782,5 @@ export {
   declineAssignment,
   requireTicketAccess,
   spawnTicketSlas,
+  reopenTicket,
 };

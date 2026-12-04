@@ -15,6 +15,8 @@ const STATUS_STYLES: Record<string, string> = {
   Resolved: 'bg-green-100 text-green-700',
   Closed: 'bg-gray-100 text-gray-600',
   'Pending Approval': 'bg-amber-100 text-amber-700',
+  'Pending Customer': 'bg-slate-100 text-slate-700',
+  'On Hold': 'bg-slate-100 text-slate-700',
 };
 
 const SLA_STYLES: Record<string, string> = {
@@ -47,6 +49,14 @@ export function StatusBadge({ status }: { status: string }) {
 
 export function SlaBadge({ sla }: { sla: Sla | null | undefined }) {
   if (!sla) return null;
+  if (sla.pauseReason) {
+    return (
+      <span className="badge bg-gray-100 text-gray-600" title="The SLA clock is stopped while the ticket waits">
+        SLA paused — {sla.pauseReason}
+        {sla.minutesRemaining !== null && <span className="ml-1 opacity-75">{sla.minutesRemaining}m left</span>}
+      </span>
+    );
+  }
   return (
     <span className={`badge ${SLA_STYLES[sla.status] || 'bg-gray-100 text-gray-600'}`}>
       {sla.status}

@@ -8,7 +8,9 @@ export type TicketStatus =
   | 'Escalated'
   | 'Resolved'
   | 'Closed'
-  | 'Pending Approval';
+  | 'Pending Approval'
+  | 'Pending Customer'
+  | 'On Hold';
 export type TicketPriority = 'P1' | 'P2' | 'P3' | 'P4';
 export type TicketType = 'Incident' | 'Service Request';
 
@@ -27,6 +29,9 @@ export interface Sla {
   /** null only when Resolved */
   minutesRemaining: number | null;
   percentElapsed: number;
+  isPaused?: boolean;
+  /** Set while a status stops the clock, e.g. 'Pending Customer' */
+  pauseReason?: string | null;
 }
 
 /** Error body the API sends on 4xx/5xx. */

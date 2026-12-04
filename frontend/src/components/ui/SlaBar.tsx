@@ -4,8 +4,9 @@ export function SlaBar({ sla }: { sla: Sla | null | undefined }) {
   if (!sla || sla.status === 'Resolved') return null;
 
   const pct = Math.min(100, sla.percentElapsed);
-  const barColor =
-    sla.status === 'Breached'
+  const barColor = sla.pauseReason
+    ? 'bg-gray-400'
+    : sla.status === 'Breached'
       ? 'bg-red-500'
       : sla.status === 'At Risk'
         ? 'bg-amber-500'

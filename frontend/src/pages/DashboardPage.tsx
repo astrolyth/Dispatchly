@@ -25,6 +25,7 @@ const SLA_COLORS: Record<string, string> = { 'On Track': '#16a34a', 'At Risk': '
 const STATUS_COLORS: Record<string, string> = {
   Open: '#2563eb', 'In Progress': '#7c3aed', Escalated: '#dc2626',
   Resolved: '#16a34a', Closed: '#6b7280', 'Pending Approval': '#d97706',
+  'Pending Customer': '#64748b', 'On Hold': '#94a3b8',
 };
 const CHART_LINES = ['#2563eb', '#16a34a', '#ea580c', '#7c3aed', '#0891b2'];
 

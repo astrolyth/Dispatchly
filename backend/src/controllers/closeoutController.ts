@@ -139,6 +139,7 @@ const submitCloseout: Handler = async (req, res, next) => {
       const notes = base ? `${base}\n\n${c.work_performed}` : c.work_performed;
       await client.query(
         `UPDATE tickets SET status = $1, resolved_at = COALESCE(resolved_at, NOW()),
+           sla_paused_at = COALESCE(sla_paused_at, NOW()), -- Resolved stops the SLA clock (PAUSED_STATUSES)
            resolution_notes = $2, updated_at = NOW() WHERE id = $3`,
         [ticketStatusFor('work_complete'), notes, ticketId]
       );

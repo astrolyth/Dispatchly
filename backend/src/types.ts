@@ -78,6 +78,8 @@ export interface TicketRow {
   description: string;
   status: TicketStatus;
   sla_minutes: number;
+  sla_paused_at: Date | null; // set while the SLA clock is paused (PAUSED_STATUSES)
+  sla_paused_minutes: number; // clock minutes already spent paused
   resolution_notes: string | null;
   resolved_at: Date | null;
   closed_at: Date | null;
@@ -121,6 +123,8 @@ export interface TicketSlaRow {
   definition_id: number;
   status: string;
   started_at: Date;
+  paused_at: Date | null;
+  paused_minutes: number;
   breached_at: Date | null;
   met_at: Date | null;
   alert_at_risk_sent: boolean;

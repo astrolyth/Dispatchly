@@ -15,6 +15,7 @@ import {
   acceptAssignment,
   declineAssignment,
   requireTicketAccess,
+  reopenTicket,
 } from '../controllers/ticketController.ts';
 import {
   submitCloseout,
@@ -124,6 +125,9 @@ router.post('/:id/decline', requireRole('technician', 'agent', 'specialist'), de
 
 // Approval workflow (managers and admins only)
 router.get('/:id/approval', requireTicketAccess, getApproval);
+
+// Reopen a resolved ticket (requester or staff); staff can also reopen a recently closed one
+router.post('/:id/reopen', requireTicketAccess, reopenTicket);
 
 // Field and event history (requesters get a filtered view)
 router.get('/:id/history', requireTicketAccess, getTicketHistory);

@@ -179,6 +179,23 @@ export async function ticketDetailAction({
       await json({ status: 'Closed' });
       return { ok: true, intent };
 
+    case 'reopen': {
+      const res = await fetch(`/api/tickets/${params.id}/reopen`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: formData.get('reason') }),
+      });
+      const result: ApiError = await res.json();
+      return res.ok ? { ok: true, intent } : { error: result.error, intent };
+    }
+
+    case 'set_status': {
+      const res = await json({ status: formData.get('status') });
+      const result: ApiError = await res.json();
+      return res.ok ? { ok: true, intent } : { error: result.error, intent };
+    }
+
     case 'comment': {
       const res = await fetch(`/api/tickets/${params.id}/comments`, {
         method: 'POST',
@@ -869,6 +886,59 @@ function DispatchPanel({
 
 // ─── Main page ────────────────────────────────────────────────────────────────
 
+// ─── Working / waiting status (waiting statuses pause the SLA clock) ─────────
+
+const WORK_STATUSES = ['In Progress', 'Pending Customer', 'On Hold'];
+
+// Requesters and staff reopen a Resolved ticket; staff also a recently Closed one (the server checks the window).
+function ReopenButton() {
+  const fetcher = useFetcher<typeof ticketDetailAction>();
+  const [open, setOpen] = useState(false);
+  if (!open) {
+    return (
+      <button type="button" onClick={() => setOpen(true)} className="btn-secondary">
+        Reopen
+      </button>
+    );
+  }
+  return (
+    <fetcher.Form method="post" className="flex items-center gap-2">
+      <input type="hidden" name="_intent" value="reopen" />
+      <input name="reason" required maxLength={1000} placeholder="Why reopen?" className="input py-1.5" />
+      <button type="submit" className="btn-primary" disabled={fetcher.state !== 'idle'}>
+        Reopen
+      </button>
+      <button type="button" onClick={() => setOpen(false)} className="btn-ghost">
+        Cancel
+      </button>
+      {fetcher.data?.error && <span className="text-xs text-red-600">{fetcher.data.error}</span>}
+    </fetcher.Form>
+  );
+}
+
+function StatusSelect({ status }: { status: string }) {
+  const fetcher = useFetcher<typeof ticketDetailAction>();
+  const current = fetcher.formData?.get('status')?.toString() ?? status;
+  return (
+    <label className="flex items-center gap-2 text-xs text-gray-500">
+      Status
+      <select
+        className="input py-1.5"
+        value={WORK_STATUSES.includes(current) ? current : ''}
+        disabled={fetcher.state !== 'idle'}
+        onChange={(e) => fetcher.submit({ _intent: 'set_status', status: e.target.value }, { method: 'post' })}
+      >
+        {!WORK_STATUSES.includes(current) && <option value="">{current}</option>}
+        {WORK_STATUSES.map((s) => (
+          <option key={s} value={s}>
+            {s}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 // ─── History (audit trail) ───────────────────────────────────────────────────
 
 const FIELD_LABELS: Record<string, string> = {
@@ -995,6 +1065,9 @@ export function TicketDetailPage() {
                 Escalate
               </button>
             )}
+            {(ticket.status === 'Resolved' ||
+              (ticket.status === 'Closed' && (role === 'admin' || CAN_RESOLVE.includes(role)))) && <ReopenButton />}
+            {userCanResolve && <StatusSelect status={ticket.status} />}
             {userCanResolve && (
               <button type="button" onClick={() => setShowResolve(true)} className="btn-primary">
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
