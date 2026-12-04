@@ -496,3 +496,17 @@ export interface AuditEvent {
   ip?: string | null;
   created_at: string;
 }
+
+// A file on a ticket (GET /api/tickets/:id/attachments)
+export interface TicketAttachment {
+  id: number;
+  ticket_id: number;
+  comment_id: number | null;
+  uploaded_by_user_id: number | null;
+  uploaded_by_name: string;
+  original_name: string;
+  mime_type: string;
+  size_bytes: number;
+  is_internal: boolean;
+  created_at: string;
+}

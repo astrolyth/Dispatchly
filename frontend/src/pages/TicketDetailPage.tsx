@@ -23,6 +23,7 @@ import type {
   AuditEvent,
   Dispatch,
   LinkedProblem,
+  TicketAttachment,
   TicketDetail,
   TimeEntry,
   User,
@@ -38,18 +39,20 @@ export async function ticketDetailLoader({ params }: LoaderFunctionArgs): Promis
     staff: User[];
     dispatch: Dispatch | null;
     history: AuditEvent[];
+    attachments: TicketAttachment[];
   }
 > {
   const res = await fetch(`/api/tickets/${params.id}`, { credentials: 'include' });
   if (!res.ok) throw new Response('Ticket not found', { status: res.status });
   const ticket: TicketDetail = await res.json();
 
-  const [timeRes, problemsRes, staffRes, dispatchRes, historyRes] = await Promise.all([
+  const [timeRes, problemsRes, staffRes, dispatchRes, historyRes, attachmentsRes] = await Promise.all([
     fetch(`/api/tickets/${params.id}/time`, { credentials: 'include' }),
     fetch(`/api/tickets/${params.id}/problems`, { credentials: 'include' }),
     fetch('/api/users/staff', { credentials: 'include' }),
     fetch(`/api/tickets/${params.id}/dispatch`, { credentials: 'include' }),
     fetch(`/api/tickets/${params.id}/history`, { credentials: 'include' }),
+    fetch(`/api/tickets/${params.id}/attachments`, { credentials: 'include' }),
   ]);
 
   const timeData: { entries: TimeEntry[]; totalMinutes: number } = timeRes.ok
@@ -62,6 +65,7 @@ export async function ticketDetailLoader({ params }: LoaderFunctionArgs): Promis
   // 404 = no dispatch record, which is the normal case
   const dispatch: Dispatch | null = dispatchRes.ok ? await dispatchRes.json() : null;
   const history: AuditEvent[] = historyRes.ok ? (await historyRes.json()).events : [];
+  const attachments: TicketAttachment[] = attachmentsRes.ok ? (await attachmentsRes.json()).attachments : [];
 
   return {
     ...ticket,
@@ -71,6 +75,7 @@ export async function ticketDetailLoader({ params }: LoaderFunctionArgs): Promis
     staff: staffData,
     dispatch,
     history,
+    attachments,
   };
 }
 
@@ -178,6 +183,22 @@ export async function ticketDetailAction({
     case 'close':
       await json({ status: 'Closed' });
       return { ok: true, intent };
+
+    case 'upload': {
+      // Re-send the picked files to the API as multipart; the browser sets the boundary.
+      const body = new FormData();
+      for (const f of formData.getAll('files')) if (f instanceof File && f.size > 0) body.append('files', f);
+      if (formData.get('is_internal') === 'true') body.append('is_internal', 'true');
+      const res = await fetch(`/api/tickets/${params.id}/attachments`, { method: 'POST', credentials: 'include', body });
+      const result: ApiError = await res.json();
+      return res.ok ? { ok: true, intent } : { error: result.error ?? `Upload failed (${res.status})`, intent };
+    }
+
+    case 'delete_attachment': {
+      const res = await fetch(`/api/attachments/${formData.get('id')}`, { method: 'DELETE', credentials: 'include' });
+      const result: ApiError = await res.json();
+      return res.ok ? { ok: true, intent } : { error: result.error, intent };
+    }
 
     case 'reopen': {
       const res = await fetch(`/api/tickets/${params.id}/reopen`, {
@@ -939,6 +960,117 @@ function StatusSelect({ status }: { status: string }) {
   );
 }
 
+// ─── Attachments ─────────────────────────────────────────────────────────────
+
+const INLINE_IMAGES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+
+function formatBytes(n: number) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function AttachmentsCard({ attachments, canSeeInternal }: { attachments: TicketAttachment[]; canSeeInternal: boolean }) {
+  const user = useCurrentUser();
+  const uploader = useFetcher<typeof ticketDetailAction>();
+  const remover = useFetcher<typeof ticketDetailAction>();
+  const formRef = useRef<HTMLFormElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const canDelete = (a: TicketAttachment) =>
+    a.uploaded_by_user_id === user?.userId || user?.role === 'admin' || user?.role === 'manager';
+
+  // Dropped files go into the same <input>, so dropping and picking submit the same form.
+  const onDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragging(false);
+    if (!inputRef.current || e.dataTransfer.files.length === 0) return;
+    inputRef.current.files = e.dataTransfer.files;
+    uploader.submit(formRef.current, { method: 'post', encType: 'multipart/form-data' });
+  };
+
+  useEffect(() => {
+    if (uploader.state === 'idle' && uploader.data?.ok) formRef.current?.reset();
+  }, [uploader.state, uploader.data]);
+
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: drop zone is a mouse shortcut; the file input below is the accessible path
+    <div
+      className={`card p-5 ${dragging ? 'ring-2 ring-blue-300' : ''}`}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={onDrop}
+    >
+      <h3 className="text-sm font-semibold text-gray-700 mb-4">
+        Attachments
+        {attachments.length > 0 && <span className="text-gray-400 font-normal ml-1">({attachments.length})</span>}
+      </h3>
+
+      {attachments.length > 0 && (
+        <ul className="space-y-2 mb-4">
+          {attachments.map((a) => {
+            const url = `/api/attachments/${a.id}/download`;
+            return (
+              <li key={a.id} className="flex items-center gap-3 text-sm">
+                {INLINE_IMAGES.includes(a.mime_type) ? (
+                  <a href={url} target="_blank" rel="noreferrer">
+                    <img src={url} alt="" className="w-10 h-10 object-cover rounded border border-gray-200" />
+                  </a>
+                ) : (
+                  <span className="w-10 h-10 flex items-center justify-center rounded bg-gray-100 text-gray-400" aria-hidden="true">
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8}
+                        d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
+                    </svg>
+                  </span>
+                )}
+                <div className="flex-1 min-w-0">
+                  <a href={url} className="text-blue-600 hover:underline truncate block" title={a.original_name}>
+                    {a.original_name}
+                  </a>
+                  <span className="text-xs text-gray-400">
+                    {formatBytes(a.size_bytes)} · {a.uploaded_by_name} ·{' '}
+                    {formatDistanceToNow(new Date(a.created_at), { addSuffix: true })}
+                  </span>
+                </div>
+                {a.is_internal && <span className="badge bg-gray-100 text-gray-500">Internal</span>}
+                {canDelete(a) && (
+                  <remover.Form method="post">
+                    <input type="hidden" name="_intent" value="delete_attachment" />
+                    <input type="hidden" name="id" value={a.id} />
+                    <button type="submit" className="btn-ghost text-xs" aria-label={`Delete ${a.original_name}`}>
+                      Delete
+                    </button>
+                  </remover.Form>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      <uploader.Form ref={formRef} method="post" encType="multipart/form-data" className="flex flex-wrap items-center gap-3">
+        <input type="hidden" name="_intent" value="upload" />
+        <input ref={inputRef} type="file" name="files" multiple className="text-sm" aria-label="Choose files" />
+        {canSeeInternal && (
+          <label className="flex items-center gap-1 text-xs text-gray-500">
+            <input type="checkbox" name="is_internal" value="true" /> Internal
+          </label>
+        )}
+        <button type="submit" className="btn-secondary" disabled={uploader.state !== 'idle'}>
+          {uploader.state !== 'idle' ? 'Uploading…' : 'Upload'}
+        </button>
+        <span className="text-xs text-gray-400">or drop files here · up to 5 files, 10 MB each</span>
+        {uploader.data?.error && <span className="text-xs text-red-600">{uploader.data.error}</span>}
+        {remover.data?.error && <span className="text-xs text-red-600">{remover.data.error}</span>}
+      </uploader.Form>
+    </div>
+  );
+}
+
 // ─── History (audit trail) ───────────────────────────────────────────────────
 
 const FIELD_LABELS: Record<string, string> = {
@@ -1014,6 +1146,7 @@ export function TicketDetailPage() {
     staff = [],
     dispatch = null,
     history = [],
+    attachments = [],
     ...ticket
   } = useLoaderData<typeof ticketDetailLoader>();
   const closeFetcher = useFetcher<typeof ticketDetailAction>();
@@ -1251,6 +1384,8 @@ export function TicketDetailPage() {
               </button>
             </commentFetcher.Form>
           </div>
+
+          <AttachmentsCard attachments={attachments} canSeeInternal={!['hr', 'client'].includes(role)} />
 
           <HistoryCard events={history} staff={staff} />
         </div>

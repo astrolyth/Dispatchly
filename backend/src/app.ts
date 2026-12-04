@@ -22,6 +22,7 @@ import skillRoutes        from './routes/skills.ts';
 import agentStatusRoutes  from './routes/agentStatus.ts';
 import dispatchRoutes     from './routes/dispatch.ts';
 import auditRoutes        from './routes/audit.ts';
+import attachmentRoutes   from './routes/attachments.ts';
 
 function createApp() {
   const app = express();
@@ -68,6 +69,7 @@ function createApp() {
   app.use('/api/agent-status',  agentStatusRoutes);
   app.use('/api/dispatch',      dispatchRoutes);
   app.use('/api/audit',         auditRoutes);
+  app.use('/api/attachments',   attachmentRoutes);
 
   // ─── Built frontend (SPA) ─────────────────────────────────────────────────────
 

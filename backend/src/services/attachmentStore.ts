@@ -1,4 +1,5 @@
-// File-storage seam for dispatch attachments. This module owns where uploads live.
+// File-storage seam for dispatch photos and ticket attachments. This module owns where uploads live.
+// shortcut: local disk, single API server; move to S3-compatible storage when running more than one instance.
 import { UPLOAD_MIME_ALLOWLIST } from '../config/constants.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -34,6 +35,22 @@ const buildStorageKey = (ticketId: number, mime: string) => {
   return `dispatch/${id}/${crypto.randomUUID()}.${ext}`;
 };
 
+// Ticket attachments accept any file type, so the key carries no extension; the type lives in the DB row.
+const buildTicketFileKey = (ticketId: number) => {
+  if (!Number.isInteger(ticketId) || ticketId <= 0) throw badRequest(`Invalid ticket id: ${ticketId}`);
+  return `tickets/${ticketId}/${crypto.randomUUID()}`;
+};
+
+// Only these are ever served inline; every other type downloads as application/octet-stream.
+const INLINE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+
+/** The name shown and offered on download: basename only, no control characters, at most 200 chars. */
+const safeDisplayName = (name: string) => {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping control characters is the point
+  const base = (name.split(/[\\/]/).pop() ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  return base === '' || base === '.' || base === '..' ? 'file' : base.slice(-200);
+};
+
 // Compare resolved absolute paths; scanning the key for ".." would miss absolute paths.
 const resolvePath = (storageKey: string) => {
   if (typeof storageKey !== 'string' || storageKey.includes('\0')) {
@@ -60,4 +77,13 @@ const removeKey = async (storageKey: string) => {
   }
 };
 
-export { extensionFor, buildStorageKey, resolvePath, writeBuffer, removeKey };
+export {
+  extensionFor,
+  buildStorageKey,
+  buildTicketFileKey,
+  safeDisplayName,
+  INLINE_TYPES,
+  resolvePath,
+  writeBuffer,
+  removeKey,
+};

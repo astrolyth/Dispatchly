@@ -25,6 +25,7 @@ import {
 } from '../controllers/closeoutController.ts';
 import { getApproval, approveTicket, rejectTicket } from '../controllers/approvalController.ts';
 import { getTicketHistory } from '../controllers/auditController.ts';
+import { addAttachments, listAttachments, upload as uploadFiles } from '../controllers/attachmentController.ts';
 import { getTimeEntries, logTime } from '../controllers/timeController.ts';
 import { getTicketProblems } from '../controllers/problemController.ts';
 import {
@@ -128,6 +129,10 @@ router.get('/:id/approval', requireTicketAccess, getApproval);
 
 // Reopen a resolved ticket (requester or staff); staff can also reopen a recently closed one
 router.post('/:id/reopen', requireTicketAccess, reopenTicket);
+
+// Files on the ticket (anyone who can see it; requesters never see internal ones)
+router.get('/:id/attachments', requireTicketAccess, listAttachments);
+router.post('/:id/attachments', requireTicketAccess, uploadFiles, addAttachments);
 
 // Field and event history (requesters get a filtered view)
 router.get('/:id/history', requireTicketAccess, getTicketHistory);
