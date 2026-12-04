@@ -519,3 +519,13 @@ export interface TicketWatcher {
   user_id: number | null;
   name: string | null;
 }
+
+// Saved ticket-list filters (GET /api/views); filters use the /tickets URL keys
+export interface SavedView {
+  id: number;
+  user_id: number;
+  name: string;
+  filters: Record<string, string>;
+  is_shared: boolean;
+  created_at: string;
+}

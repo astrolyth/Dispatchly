@@ -28,7 +28,7 @@ import ProblemDetailPage, {
 } from './pages/ProblemDetailPage';
 import ProblemsPage, { problemsAction, problemsLoader } from './pages/ProblemsPage';
 import { TicketDetailPage, ticketDetailAction, ticketDetailLoader } from './pages/TicketDetailPage';
-import { TicketsPage, ticketsLoader } from './pages/TicketsPage';
+import { TicketsPage, ticketsAction, ticketsLoader } from './pages/TicketsPage';
 import OrgPage, { orgLoader } from './pages/OrgPage';
 import AgentStatusPage, { agentStatusLoader } from './pages/AgentStatusPage';
 import SkillsPage, { skillsLoader } from './pages/SkillsPage';
@@ -79,7 +79,7 @@ const router = createBrowserRouter([
     element: <Layout />,
     children: [
       { index: true, element: <DashboardPage />, loader: dashboardLoader },
-      { path: 'tickets', element: <TicketsPage />, loader: ticketsLoader },
+      { path: 'tickets', element: <TicketsPage />, loader: ticketsLoader, action: ticketsAction },
       { path: 'tickets/new', element: <NewTicketPage />, action: newTicketAction },
       {
         path: 'tickets/:id',

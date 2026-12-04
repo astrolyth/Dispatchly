@@ -271,8 +271,10 @@ function computeTicketSla(
 function enrich<T extends SlaTicket & { category: string | null }>(
   ticket: T
 ) {
+  // search_vector is an index column (migration 032), not something a client should receive.
+  const { search_vector: _sv, ...rest } = ticket as T & { search_vector?: unknown };
   return {
-    ...ticket,
+    ...(rest as T),
     sla: computeSla(ticket),
     suggestedEscalationTeam: ticket.category ? (ESCALATION_TEAMS[ticket.category] ?? null) : null,
   };

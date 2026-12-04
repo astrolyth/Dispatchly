@@ -64,6 +64,19 @@ const DISPATCH_STATES = [
   'cancelled',
 ];
 
+// GET /api/tickets query keys a saved view may store (pagination is never saved)
+const TICKET_VIEW_KEYS = [
+  'status',
+  'priority',
+  'type',
+  'category',
+  'search',
+  'assigned',
+  'created_from',
+  'created_to',
+  'sort',
+] as const;
+
 // Roles that can dispatch a technician to a ticket
 const CAN_DISPATCH: readonly Role[] = ['admin', 'manager', 'agent'];
 
@@ -104,6 +117,7 @@ export {
   DISPATCH_STATES,
   CAN_DISPATCH,
   CAN_FIELD_WORK,
+  TICKET_VIEW_KEYS,
   DISPATCH_LOOKBACK_HOURS,
   GPS_ACCURACY_LIMIT_M,
   UPLOAD_MAX_BYTES,

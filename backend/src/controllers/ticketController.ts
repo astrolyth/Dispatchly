@@ -15,7 +15,7 @@ import { recordAudit } from '../services/audit.ts';
 import { notifyTicketChanges, updateTicketFields } from '../services/ticketUpdates.ts';
 import { emailTicketUpdate } from '../services/ticketMailer.ts';
 import { watchingUserIds } from './watcherController.ts';
-import { authed, type Body, type Handler, type TicketPriority, type TicketRow } from '../types.ts';
+import { authed, type AuthUser, type Body, type Handler, type TicketPriority, type TicketRow } from '../types.ts';
 
 /**
  * Route guard for /api/tickets/:id/* sub-resources: 404 if missing, 403 if not visible.
@@ -75,100 +75,96 @@ async function spawnTicketSlas(
 
 // ─── Query helpers ────────────────────────────────────────────────────────────
 
+const SORTS: Record<string, string> = {
+  created_desc: 't.created_at DESC, t.id DESC',
+  created_asc: 't.created_at ASC, t.id ASC',
+  updated_desc: 't.updated_at DESC, t.id DESC',
+  priority: 't.priority ASC, t.created_at DESC', // 'P1' sorts before 'P2' as text
+};
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const isDay = (v: string) => DAY.test(v) && new Date(`${v}T00:00:00Z`).toISOString().startsWith(v);
+// One non-empty string, else undefined (a repeated ?key=a&key=b arrives as an array: ignored).
+const one = (v: unknown) => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined);
+
 /**
- * Build a dynamic WHERE clause from optional filter values.
- * Supports role-based visibility filters (created_by_user_id, assigned_to_user_id).
+ * WHERE clause for GET /api/tickets from the query string, plus a rank expression when searching text.
+ * Visibility always applies: requesters see own + watched tickets, technicians assigned + watched.
  */
-interface TicketFilters {
-  status?: unknown;
-  priority?: unknown;
-  type?: unknown;
-  category?: unknown;
-  search?: unknown;
-  created_by_user_id?: number;
-  assigned_to_user_id?: number;
-}
-
-function buildWhere(filters: TicketFilters) {
-  const conditions = [];
+function buildWhere(user: AuthUser, q: Record<string, unknown>) {
+  const conditions: string[] = [];
   const values: unknown[] = [];
-  let n = 1;
-  const p = () => n++;
-
-  if (filters.status) {
-    conditions.push(`t.status = $${p()}`);
-    values.push(filters.status);
-  }
-  if (filters.priority) {
-    conditions.push(`t.priority = $${p()}`);
-    values.push(filters.priority);
-  }
-  if (filters.type) {
-    conditions.push(`t.type = $${p()}`);
-    values.push(filters.type);
-  }
-  if (filters.category) {
-    conditions.push(`t.category = $${p()}`);
-    values.push(filters.category);
-  }
-  // Visibility (ticketVisibilityFilter): own/assigned tickets, plus tickets the user watches
-  const watched = (i: number) => `t.id IN (SELECT ticket_id FROM ticket_watchers WHERE user_id = $${i})`;
-  if (filters.created_by_user_id != null) {
-    const i = p();
-    conditions.push(`(t.created_by_user_id = $${i} OR ${watched(i)})`);
-    values.push(filters.created_by_user_id);
-  }
-  if (filters.assigned_to_user_id != null) {
-    const i = p();
-    conditions.push(`(t.assigned_to_user_id = $${i} OR ${watched(i)})`);
-    values.push(filters.assigned_to_user_id);
-  }
-  if (filters.search) {
-    const i = p();
-    conditions.push(
-      `(t.title ILIKE $${i} OR t.requester_name ILIKE $${i} OR t.description ILIKE $${i})`
-    );
-    values.push(`%${filters.search}%`);
-  }
-
-  return {
-    where: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '',
-    values,
-    nextN: () => n,
+  // `?` in sql becomes this value's placeholder (every `?` the same one).
+  const add = (sql: string, v: unknown) => {
+    values.push(v);
+    conditions.push(sql.replaceAll('?', `$${values.length}`));
   };
+
+  for (const col of ['status', 'priority', 'type', 'category'] as const) {
+    const v = one(q[col]);
+    if (v) add(`t.${col} = ?`, v);
+  }
+
+  const vis = ticketVisibilityFilter(user);
+  if (vis) {
+    add(`(t.${vis.column} = ? OR t.id IN (SELECT ticket_id FROM ticket_watchers WHERE user_id = ?))`, vis.value);
+  }
+
+  const assigned = one(q.assigned);
+  if (assigned && !REQUESTER_ROLES.includes(user.role)) {
+    if (assigned === 'me') add('t.assigned_to_user_id = ?', user.userId);
+    else if (assigned === 'unassigned') conditions.push('t.assigned_to_user_id IS NULL');
+    else if (/^\d{1,9}$/.test(assigned)) add('t.assigned_to_user_id = ?', Number(assigned));
+    else return { error: "assigned must be 'me', 'unassigned' or a user id" };
+  }
+
+  for (const [key, sql] of [
+    ['created_from', 't.created_at >= ?::date'],
+    ['created_to', 't.created_at < ?::date + 1'], // the whole `to` day (UTC)
+  ] as const) {
+    const v = one(q[key]);
+    if (v === undefined) continue;
+    if (!isDay(v)) return { error: `${key} must be a YYYY-MM-DD date` };
+    add(sql, v);
+  }
+
+  let rank: string | null = null;
+  const search = one(q.search);
+  if (search) {
+    const id = search.match(/^#?(\d{1,9})$/);
+    if (id) add('t.id = ?', Number(id[1]));
+    else {
+      add(`t.search_vector @@ websearch_to_tsquery('english', ?)`, search);
+      rank = `ts_rank(t.search_vector, websearch_to_tsquery('english', $${values.length}))`;
+    }
+  }
+
+  return { where: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '', values, rank };
 }
 
 // ─── Controllers ─────────────────────────────────────────────────────────────
 
 /**
  * GET /api/tickets
- * Query: status, priority, type, category, search, page, limit
+ * Query: status, priority, type, category, search (text or #id), assigned (me|unassigned|id),
+ *        created_from, created_to (YYYY-MM-DD), sort (created_desc|created_asc|updated_desc|priority), page, limit
  */
 const getTickets: Handler = async (req, res, next) => {
   try {
-    const { status, priority, type, category, search } = req.query;
     // Bad or missing values fall back to page 1 / 25 rows; at most 100 rows per page.
     const page = Math.max(1, parseInt(String(req.query.page), 10) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit), 10) || 25));
     const offset = (page - 1) * limit;
 
-    // Role-based visibility
-    const vis = ticketVisibilityFilter(authed(req));
-    const roleFilters: Pick<TicketFilters, 'created_by_user_id' | 'assigned_to_user_id'> = vis ? { [vis.column]: vis.value } : {};
-
-    const { where, values, nextN } = buildWhere({
-      status,
-      priority,
-      type,
-      category,
-      search,
-      ...roleFilters,
-    });
+    const built = buildWhere(authed(req), req.query);
+    if ('error' in built) return res.status(400).json({ error: built.error });
+    const { where, values, rank } = built;
+    // Text search orders by relevance; otherwise by the chosen sort.
+    const order = rank ? `${rank} DESC, t.created_at DESC` : (SORTS[one(req.query.sort) ?? ''] ?? SORTS.created_desc);
 
     const countRes = await pool.query(`SELECT COUNT(*) FROM tickets t ${where}`, values);
     const total = parseInt(countRes.rows[0].count, 10);
 
-    const n = nextN();
+    const n = values.length + 1;
     const ticketsRes = await pool.query(
       `SELECT t.*,
               au.name AS assigned_to_name,
@@ -177,7 +173,7 @@ const getTickets: Handler = async (req, res, next) => {
        LEFT JOIN users au ON t.assigned_to_user_id = au.id
        LEFT JOIN users cu ON t.created_by_user_id  = cu.id
        ${where}
-       ORDER BY t.created_at DESC
+       ORDER BY ${order}
        LIMIT $${n} OFFSET $${n + 1}`,
       [...values, limit, offset]
     );
@@ -394,6 +390,66 @@ const updateTicket: Handler = async (req, res, next) => {
     );
     await notifyTicketChanges(before, after, actor);
     res.json(enrich(after));
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * POST /api/tickets/bulk { ticket_ids: number[] (1–100), changes: { status?, priority?, assigned_to_user_id? } }
+ * Each ticket goes through updateTicketFields in its own transaction, so one bad ticket never blocks the rest.
+ */
+const BULK_FIELDS = ['status', 'priority', 'assigned_to_user_id'];
+
+const bulkUpdateTickets: Handler = async (req, res, next) => {
+  try {
+    const { ticket_ids, changes } = (req.body ?? {}) as { ticket_ids?: unknown; changes?: Record<string, unknown> };
+    const ids = Array.isArray(ticket_ids) ? [...new Set(ticket_ids)] : [];
+    if (
+      ids.length < 1 ||
+      ids.length > 100 ||
+      (Array.isArray(ticket_ids) && ticket_ids.length > 100) ||
+      !ids.every((id) => Number.isInteger(id) && (id as number) > 0 && (id as number) <= 2147483647)
+    ) {
+      return res.status(400).json({ error: 'ticket_ids must be 1–100 positive ticket ids' });
+    }
+    const set = Object.fromEntries(BULK_FIELDS.filter((k) => changes?.[k] !== undefined).map((k) => [k, changes?.[k]]));
+    if (Object.keys(set).length === 0) {
+      return res.status(400).json({ error: 'changes must set status, priority or assigned_to_user_id' });
+    }
+
+    const { userId, name, role } = authed(req);
+    const actor = { userId, name, role };
+    const updated: number[] = [];
+    const skipped: { id: number; reason: string }[] = [];
+    for (const id of ids as number[]) {
+      const {
+        rows: [t],
+      } = await pool.query<Pick<TicketRow, 'created_by_user_id' | 'assigned_to_user_id'>>(
+        'SELECT created_by_user_id, assigned_to_user_id FROM tickets WHERE id = $1',
+        [id]
+      );
+      if (!t) {
+        skipped.push({ id, reason: 'not_found' });
+        continue;
+      }
+      if (!canViewTicket(authed(req), t)) {
+        skipped.push({ id, reason: 'forbidden' });
+        continue;
+      }
+      try {
+        const { before, after } = await withTransaction((client) => updateTicketFields(client, actor, id, set));
+        updated.push(id);
+        await notifyTicketChanges(before, after, actor).catch((err) =>
+          console.error(`[bulk] notify for ticket ${id} failed:`, err.message)
+        );
+      } catch (err) {
+        const status = (err as { status?: number }).status;
+        if (!status || status >= 500) throw err;
+        skipped.push({ id, reason: (err as Error).message }); // validation (400) or conflict (409)
+      }
+    }
+    res.json({ updated, skipped });
   } catch (err) {
     next(err);
   }
@@ -792,4 +848,5 @@ export {
   requireTicketAccess,
   spawnTicketSlas,
   reopenTicket,
+  bulkUpdateTickets,
 };

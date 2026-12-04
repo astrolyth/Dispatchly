@@ -16,6 +16,7 @@ import {
   declineAssignment,
   requireTicketAccess,
   reopenTicket,
+  bulkUpdateTickets,
 } from '../controllers/ticketController.ts';
 import {
   submitCloseout,
@@ -47,6 +48,10 @@ import {
 router.use(requireAuth);
 
 router.get('/', getTickets);
+
+// Bulk status / priority / assignment (staff; per-ticket visibility and field rights still apply).
+// Declared before the /:id routes.
+router.post('/bulk', requireRole(...STAFF_ROLES), bulkUpdateTickets);
 
 // All authenticated roles can create tickets
 router.post('/', validate(['title', 'description']), createTicket);
