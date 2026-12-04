@@ -84,7 +84,9 @@ function createApp() {
   // Errors reaching here are Error objects (thrown, pg, body-parser), some carrying an HTTP status.
   app.use((err: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
     console.error(err.stack);
-    res.status(err.status || 500).json({ error: err.message || 'Internal server error' });
+    const status = err.status || 500;
+    // 4xx messages are written for the client; a 5xx message can carry SQL/schema details.
+    res.status(status).json({ error: status < 500 ? err.message : 'Internal server error' });
   });
 
   return app;

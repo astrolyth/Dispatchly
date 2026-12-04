@@ -11,6 +11,7 @@ import {
   updateSkills,
 } from '../controllers/userController.ts';
 import { requireAuth, requireRole } from '../middleware/auth.ts';
+import { STAFF_ROLES } from '../config/constants.ts';
 
 const router = Router();
 guardIdParams(router);
@@ -19,7 +20,7 @@ router.use(requireAuth);
 // Staff listing — admin + manager can access
 router.get(
   '/staff',
-  requireRole('admin', 'manager', 'agent', 'technician', 'specialist'),
+  requireRole(...STAFF_ROLES),
   getStaff
 );
 

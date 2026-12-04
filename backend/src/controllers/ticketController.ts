@@ -2,7 +2,7 @@ import pool from '../db/pool.ts';
 import { SLA_MINUTES, ESCALATION_TEAMS, REQUESTER_ROLES } from '../config/constants.ts';
 import { enrich } from '../utils/sla.ts';
 import { getCurrentOncallUser } from './oncallController.ts';
-import { notify, notifyMany } from '../services/notifier.ts';
+import { managerIds, notify, notifyMany, shortTitle } from '../services/notifier.ts';
 import { autoAssign } from '../services/skillsRouter.ts';
 import { onTicketResolved } from '../services/scheduleManager.ts';
 import {
@@ -158,8 +158,11 @@ function buildWhere(filters: TicketFilters) {
  */
 const getTickets: Handler = async (req, res, next) => {
   try {
-    const { status, priority, type, category, search, page = 1, limit = 25 } = req.query;
-    const offset = (parseInt(String(page), 10) - 1) * parseInt(String(limit), 10);
+    const { status, priority, type, category, search } = req.query;
+    // Bad or missing values fall back to page 1 / 25 rows; at most 100 rows per page.
+    const page = Math.max(1, parseInt(String(req.query.page), 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit), 10) || 25));
+    const offset = (page - 1) * limit;
 
     // Role-based visibility
     const vis = ticketVisibilityFilter(authed(req));
@@ -188,14 +191,14 @@ const getTickets: Handler = async (req, res, next) => {
        ${where}
        ORDER BY t.created_at DESC
        LIMIT $${n} OFFSET $${n + 1}`,
-      [...values, parseInt(String(limit), 10), offset]
+      [...values, limit, offset]
     );
 
     res.json({
       tickets: ticketsRes.rows.map(enrich),
       total,
-      page: parseInt(String(page), 10),
-      totalPages: Math.ceil(total / parseInt(String(limit), 10)),
+      page,
+      totalPages: Math.ceil(total / limit),
     });
   } catch (err) {
     next(err);
@@ -315,7 +318,7 @@ const createTicket: Handler = async (req, res, next) => {
       ]
     );
 
-    const shortTitle = ticket.title.slice(0, 60) + (ticket.title.length > 60 ? '…' : '');
+    const short = shortTitle(ticket.title);
 
     // P1 auto-assign to on-call technician
     if (priority === 'P1') {
@@ -336,20 +339,18 @@ const createTicket: Handler = async (req, res, next) => {
             oncallUser.id,
             ticket.id,
             'sla_breached',
-            `🚨 P1 AUTO-ASSIGNED: "${shortTitle}" — you are on call. Please respond immediately.`
+            `🚨 P1 AUTO-ASSIGNED: "${short}" — you are on call. Please respond immediately.`
           );
 
           // Also notify managers
-          const { rows: managers } = await pool.query(
-            `SELECT id FROM users WHERE role IN ('admin','manager') AND is_active = TRUE`
-          );
+          const managers = await managerIds();
           await Promise.all(
             managers.map((m) =>
               notifyUser(
-                m.id,
+                m,
                 ticket.id,
                 'ticket_assigned',
-                `P1 ticket auto-assigned to ${oncallUser.name}: "${shortTitle}"`
+                `P1 ticket auto-assigned to ${oncallUser.name}: "${short}"`
               )
             )
           );
@@ -361,11 +362,9 @@ const createTicket: Handler = async (req, res, next) => {
 
     // Notify managers + admins when a requester opens a new ticket
     if (isRequester) {
-      const { rows: staff } = await pool.query(
-        `SELECT id FROM users WHERE role IN ('admin','manager') AND is_active = TRUE`
-      );
-      const msg = `New ticket from ${requester_name}: "${shortTitle}"`;
-      await Promise.all(staff.map((s) => notifyUser(s.id, ticket.id, 'new_ticket', msg)));
+      const staff = await managerIds();
+      const msg = `New ticket from ${requester_name}: "${short}"`;
+      await Promise.all(staff.map((s) => notifyUser(s, ticket.id, 'new_ticket', msg)));
     }
 
     // Spawn SLA definition instances for this ticket (non-blocking)
@@ -484,11 +483,11 @@ const updateTicket: Handler = async (req, res, next) => {
     }
 
     // ── Notifications ───────────────────────────────────────────────────────
-    const shortTitle = ticket.title.slice(0, 60) + (ticket.title.length > 60 ? '…' : '');
+    const short = shortTitle(ticket.title);
 
     // Status changed
     if (req.body.status && req.body.status !== oldTicket.status) {
-      const msg = statusMessage(req.body.status, shortTitle);
+      const msg = statusMessage(req.body.status, short);
       const recipients = new Set<number>();
       if (ticket.created_by_user_id && ticket.created_by_user_id !== actorId) {
         recipients.add(ticket.created_by_user_id);
@@ -510,7 +509,7 @@ const updateTicket: Handler = async (req, res, next) => {
         ticket.assigned_to_user_id,
         ticket.id,
         'ticket_assigned',
-        `You have been assigned ticket #${ticket.id}: "${shortTitle}"`
+        `You have been assigned ticket #${ticket.id}: "${short}"`
       );
     }
     // ── End notifications ────────────────────────────────────────────────────
@@ -573,9 +572,9 @@ const escalateTicket: Handler = async (req, res, next) => {
     });
 
     // Notify requester + previously assigned agent
-    const shortTitle = ticket.title.slice(0, 60) + (ticket.title.length > 60 ? '…' : '');
+    const short = shortTitle(ticket.title);
     const actorId = authed(req).userId;
-    const escMsg = `Your ticket "${shortTitle}" has been escalated to ${team} for priority handling`;
+    const escMsg = `Your ticket "${short}" has been escalated to ${team} for priority handling`;
     const recipients = new Set<number>();
     if (ticket.created_by_user_id && ticket.created_by_user_id !== actorId) {
       recipients.add(ticket.created_by_user_id);
@@ -634,7 +633,7 @@ const addComment: Handler = async (req, res, next) => {
     ]);
 
     // ── Notifications ───────────────────────────────────────────────────────
-    const shortTitle = ticket.title.slice(0, 60) + (ticket.title.length > 60 ? '…' : '');
+    const short = shortTitle(ticket.title);
 
     if (!internal) {
       if (REQUESTER_ROLES.includes(role)) {
@@ -644,7 +643,7 @@ const addComment: Handler = async (req, res, next) => {
             ticket.assigned_to_user_id,
             ticket.id,
             'ticket_replied',
-            `${userName} replied on ticket "${shortTitle}"`
+            `${userName} replied on ticket "${short}"`
           );
         }
       } else {
@@ -654,7 +653,7 @@ const addComment: Handler = async (req, res, next) => {
             ticket.created_by_user_id,
             ticket.id,
             'ticket_replied',
-            `${userName} replied on your ticket "${shortTitle}"`
+            `${userName} replied on your ticket "${short}"`
           );
         }
       }
@@ -667,7 +666,7 @@ const addComment: Handler = async (req, res, next) => {
           ticket.created_by_user_id,
           ticket.id,
           'ticket_updated',
-          `Work has started on your ticket "${shortTitle}"`
+          `Work has started on your ticket "${short}"`
         );
       }
     }
@@ -760,17 +759,15 @@ const acceptAssignment: Handler = async (req, res, next) => {
     );
 
     // Notify admin/manager
-    const shortTitle = ticket.title.slice(0, 60) + (ticket.title.length > 60 ? '…' : '');
-    const { rows: managers } = await pool.query(
-      `SELECT id FROM users WHERE role IN ('admin','manager') AND is_active = TRUE`
-    );
+    const short = shortTitle(ticket.title);
+    const managers = await managerIds();
     await Promise.all(
       managers.map((m) =>
         notifyUser(
-          m.id,
+          m,
           ticket.id,
           'ticket_assigned',
-          `${actorName} accepted assignment of ticket "${shortTitle}"`
+          `${actorName} accepted assignment of ticket "${short}"`
         )
       )
     );
@@ -815,14 +812,12 @@ const declineAssignment: Handler = async (req, res, next) => {
     );
 
     // Notify admin/manager
-    const shortTitle = ticket.title.slice(0, 60) + (ticket.title.length > 60 ? '…' : '');
+    const short = shortTitle(ticket.title);
     const msg = reason
-      ? `${actorName} declined ticket "${shortTitle}": ${reason}`
-      : `${actorName} declined ticket "${shortTitle}" — needs reassignment`;
-    const { rows: managers } = await pool.query(
-      `SELECT id FROM users WHERE role IN ('admin','manager') AND is_active = TRUE`
-    );
-    await Promise.all(managers.map((m) => notifyUser(m.id, ticket.id, 'ticket_assigned', msg)));
+      ? `${actorName} declined ticket "${short}": ${reason}`
+      : `${actorName} declined ticket "${short}" — needs reassignment`;
+    const managers = await managerIds();
+    await Promise.all(managers.map((m) => notifyUser(m, ticket.id, 'ticket_assigned', msg)));
 
     res.json({ ok: true });
   } catch (err) {
@@ -841,4 +836,5 @@ export {
   acceptAssignment,
   declineAssignment,
   requireTicketAccess,
+  spawnTicketSlas,
 };

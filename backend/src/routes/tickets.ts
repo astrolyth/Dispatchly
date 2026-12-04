@@ -37,6 +37,7 @@ import {
   CAN_CONVERT_KB,
   CAN_DISPATCH,
   CAN_FIELD_WORK,
+  STAFF_ROLES,
 } from '../config/constants.ts';
 
 // All ticket routes require authentication
@@ -52,7 +53,7 @@ router.get('/:id', getTicket);
 // Only staff can mutate ticket status/fields
 router.patch(
   '/:id',
-  requireRole('admin', 'manager', 'agent', 'technician', 'specialist'),
+  requireRole(...STAFF_ROLES),
   requireTicketAccess,
   updateTicket
 );
@@ -73,7 +74,7 @@ router.get('/:id/problems', requireTicketAccess, getTicketProblems);
 router.get('/:id/time', requireTicketAccess, getTimeEntries);
 router.post(
   '/:id/time',
-  requireRole('admin', 'manager', 'agent', 'technician', 'specialist'),
+  requireRole(...STAFF_ROLES),
   requireTicketAccess,
   logTime
 );

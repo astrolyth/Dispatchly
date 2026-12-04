@@ -20,11 +20,9 @@ import { createTicketFromEmail } from './emailService.ts';
 
 let pollerStarted = false;
 
-async function pollOnce() {
-  const host = process.env.EMAIL_IMAP_HOST;
-  if (!host) return; // start() only schedules polling when this is set
-  const client = new ImapFlow({
-    host,
+const newClient = () =>
+  new ImapFlow({
+    host: process.env.EMAIL_IMAP_HOST ?? '', // start() only schedules polling when this is set
     port: parseInt(process.env.EMAIL_IMAP_PORT || '993', 10),
     secure: true,
     auth: {
@@ -34,6 +32,8 @@ async function pollOnce() {
     logger: false,
   });
 
+// `client` is a parameter so the test can pass a fake mailbox.
+async function pollOnce(client: ImapFlow = newClient()) {
   try {
     await client.connect();
     await client.mailboxOpen('INBOX');
@@ -90,7 +90,7 @@ function start() {
 
   // Run immediately on startup, then every 2 minutes
   pollOnce();
-  cron.schedule('*/2 * * * *', pollOnce);
+  cron.schedule('*/2 * * * *', () => pollOnce()); // cron passes its own argument
 }
 
-export { start };
+export { start, pollOnce };

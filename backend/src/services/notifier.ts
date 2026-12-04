@@ -80,4 +80,15 @@ async function notifyMany(
   await Promise.all(userIds.map((uid) => notify(uid, ticketId, type, message)));
 }
 
-export { notify, notifyMany };
+/** Ids of active admins and managers: the default audience for approvals and escalations. */
+async function managerIds() {
+  const { rows } = await pool.query<{ id: number }>(
+    `SELECT id FROM users WHERE role IN ('admin','manager') AND is_active = TRUE`
+  );
+  return rows.map((r) => r.id);
+}
+
+/** A title cut to `max` characters for notification text. */
+const shortTitle = (title: string, max = 60) => title.slice(0, max) + (title.length > max ? '…' : '');
+
+export { notify, notifyMany, managerIds, shortTitle };

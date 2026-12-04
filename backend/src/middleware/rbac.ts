@@ -91,10 +91,12 @@ async function canAccess(req: Request, resource: string, action: string) {
       AND p.resource = $2
       AND p.action   = ANY($3::text[])
       AND (up.expires_at IS NULL OR up.expires_at > NOW())
+      -- A grant of a broader action covers this one; a deny only blocks the exact action it names.
+      AND (up.granted OR p.action = $4)
     ORDER BY up.granted DESC   -- explicit GRANT takes precedence over DENY
     LIMIT 1
   `,
-    [userId, resource, satisfiers.map((s) => s.split(':').slice(1).join(':'))]
+    [userId, resource, satisfiers.map((s) => s.split(':').slice(1).join(':')), action]
   );
 
   if (override.rows.length) {

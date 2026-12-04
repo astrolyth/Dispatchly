@@ -1,4 +1,5 @@
 import pool from '../db/pool.ts';
+import { managerIds } from '../services/notifier.ts';
 import { withTransaction } from '../db/tx.ts';
 import { SLA_MINUTES, REQUESTER_ROLES } from '../config/constants.ts';
 import type { Response } from 'express';
@@ -80,9 +81,7 @@ async function submitCatalogItem(req: Req, res: Response) {
   const slaMinutes = SLA_MINUTES[priority] || SLA_MINUTES.P3;
   const initialStatus = item.requires_approval ? 'Pending Approval' : 'New';
 
-  const { rows: managers } = await pool.query(
-    `SELECT id FROM users WHERE role IN ('admin','manager') AND is_active = TRUE`
-  );
+  const managers = await managerIds();
 
   // Ticket, approval record and manager notifications land together or not at all
   const ticket = await withTransaction(async (client) => {
@@ -118,7 +117,7 @@ async function submitCatalogItem(req: Req, res: Response) {
     for (const m of managers) {
       await client.query(
         `INSERT INTO notifications (user_id, ticket_id, type, message) VALUES ($1,$2,$3,$4)`,
-        [m.id, t.id, type, msg]
+        [m, t.id, type, msg]
       );
     }
     return t;

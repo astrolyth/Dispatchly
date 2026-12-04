@@ -1,4 +1,5 @@
 import pool from '../db/pool.ts';
+import { shortTitle } from '../services/notifier.ts';
 import { withTransaction } from '../db/tx.ts';
 import type { NextFunction, Response } from 'express';
 import { authed, type Req } from '../types.ts';
@@ -198,14 +199,14 @@ async function resolveProblem(req: Req, res: Response, next: NextFunction) {
       );
 
       for (const t of tickets.filter((x) => x.created_by_user_id)) {
-        const shortTitle = t.title.slice(0, 60) + (t.title.length > 60 ? '…' : '');
+        const short = shortTitle(t.title);
         await client.query(
           `INSERT INTO notifications (user_id, ticket_id, type, message)
            VALUES ($1,$2,'ticket_updated',$3)`,
           [
             t.created_by_user_id,
             t.id,
-            `Your ticket "${shortTitle}" was resolved as part of Problem #${updated.id}`,
+            `Your ticket "${short}" was resolved as part of Problem #${updated.id}`,
           ]
         );
       }

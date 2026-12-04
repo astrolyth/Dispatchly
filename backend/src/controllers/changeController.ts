@@ -1,4 +1,5 @@
 import pool from '../db/pool.ts';
+import { managerIds } from '../services/notifier.ts';
 import type { NextFunction, Response } from 'express';
 import { authed, type ChangeRequestRow, type Req } from '../types.ts';
 
@@ -212,15 +213,13 @@ async function submitChange(req: Req, res: Response, next: NextFunction) {
     }
 
     // Notify admin + manager for approval
-    const { rows: managers } = await pool.query(
-      `SELECT id FROM users WHERE role IN ('admin','manager') AND is_active = TRUE`
-    );
+    const managers = await managerIds();
     const msg = `Change request #${change.id} "${change.title}" needs your approval.`;
     await Promise.all(
       managers.map((m) =>
         pool.query(
           `INSERT INTO notifications (user_id, ticket_id, type, message) VALUES ($1,NULL,'approval_needed',$2)`,
-          [m.id, msg]
+          [m, msg]
         )
       )
     );

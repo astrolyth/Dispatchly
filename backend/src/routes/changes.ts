@@ -11,10 +11,11 @@ import {
   rejectChange,
   linkChangeTickets,
 } from '../controllers/changeController.ts';
+import { STAFF_ROLES } from '../config/constants.ts';
 
 const router = Router();
 guardIdParams(router);
-router.use(requireAuth, requireRole('admin', 'manager', 'agent', 'technician', 'specialist'));
+router.use(requireAuth, requireRole(...STAFF_ROLES));
 
 router.get('/', getChanges);
 router.post('/', createChange);

@@ -12,6 +12,7 @@ import {
   updateSlaDefinition,
 } from '../controllers/dashboardController.ts';
 import { requireAuth, requireRole } from '../middleware/auth.ts';
+import { STAFF_ROLES } from '../config/constants.ts';
 
 // Standard dashboard (all roles)
 router.get('/', requireAuth, getDashboard);
@@ -20,7 +21,7 @@ router.get('/', requireAuth, getDashboard);
 router.get(
   '/analytics',
   requireAuth,
-  requireRole('admin', 'manager', 'agent', 'technician', 'specialist'),
+  requireRole(...STAFF_ROLES),
   getAnalytics
 );
 
@@ -32,7 +33,7 @@ router.patch('/business-hours', requireAuth, requireRole('admin'), updateBusines
 router.get(
   '/sla-definitions',
   requireAuth,
-  requireRole('admin', 'manager', 'agent', 'technician', 'specialist'),
+  requireRole(...STAFF_ROLES),
   getSlaDefinitions
 );
 router.post('/sla-definitions', requireAuth, requireRole('admin', 'manager'), createSlaDefinition);

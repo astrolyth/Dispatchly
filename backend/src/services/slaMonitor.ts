@@ -13,7 +13,7 @@
 import cron from 'node-cron';
 import pool from '../db/pool.ts';
 import { computeSla, computeTicketSla, setBusinessHoursConfig } from '../utils/sla.ts';
-import { notify, notifyMany } from './notifier.ts';
+import { managerIds, notify, notifyMany, shortTitle } from './notifier.ts';
 import { ESCALATION_TEAMS } from '../config/constants.ts';
 import { backfillRoadDistances } from './roadBackfill.ts';
 import type {
@@ -25,13 +25,6 @@ import type {
 } from '../types.ts';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
-
-async function getManagerAndAdminIds() {
-  const { rows } = await pool.query<{ id: number }>(
-    `SELECT id FROM users WHERE role IN ('admin','manager') AND is_active = TRUE`
-  );
-  return rows.map((r) => r.id);
-}
 
 async function tryFireAlert(ticketId: number, alertType: string) {
   try {
@@ -92,7 +85,7 @@ async function checkPrimarySlas(managerIds: number[]) {
     const pct = sla.pct;
     if (pct < 75) continue;
 
-    const title = ticket.title.slice(0, 60) + (ticket.title.length > 60 ? '…' : '');
+    const title = shortTitle(ticket.title);
 
     if (pct >= 75 && pct <= 100) {
       // ── At Risk ────────────────────────────────────────────────────────────
@@ -178,7 +171,7 @@ async function checkMultiSlas(managerIds: number[]) {
       applies_business_hours: row.applies_business_hours,
     });
 
-    const title = row.ticket_title.slice(0, 50) + (row.ticket_title.length > 50 ? '…' : '');
+    const title = shortTitle(row.ticket_title, 50);
     const defLabel = `${row.def_type} "${row.def_name}"`;
 
     if (computed.pct >= 75 && !row.alert_at_risk_sent) {
@@ -223,11 +216,11 @@ async function runCheck() {
   // Refresh business hours config from DB before each check
   await refreshBusinessHoursConfig();
 
-  const managerIds = await getManagerAndAdminIds();
+  const managers = await managerIds();
 
   await Promise.all([
-    checkPrimarySlas(managerIds),
-    checkMultiSlas(managerIds),
+    checkPrimarySlas(managers),
+    checkMultiSlas(managers),
     // No-op unless VALHALLA_URL is set; a failure here must never take the SLA checks down.
     backfillRoadDistances().catch((err) => console.error('[RoadBackfill] error:', err.message)),
   ]);
