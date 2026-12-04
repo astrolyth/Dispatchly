@@ -1,0 +1,38 @@
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: dispatchly
+      POSTGRES_PASSWORD: dispatchly
+      POSTGRES_DB: dispatchly
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dispatchly"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - dispatchly-pgdata:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:5433:5432"
+
+  app:
+    build: .
+    environment:
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: dispatchly
+      DB_USER: dispatchly
+      DB_PASSWORD: dispatchly
+      NODE_ENV: production
+      COOKIE_SECURE: "false"
+      PORT: "3001"
+      JWT_SECRET: "${JWT_SECRET:-}"
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${APP_PORT:-3001}:3001"
+    command: sh -c "node --enable-source-maps dist/src/db/migrate.js up && node --enable-source-maps dist/src/index.js"
+
+volumes:
+  dispatchly-pgdata:

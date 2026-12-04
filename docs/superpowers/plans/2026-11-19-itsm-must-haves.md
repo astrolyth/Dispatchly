@@ -27,6 +27,7 @@ New dependencies allowed by this plan — and no others: backend `multer`, `open
 
 ## Global Constraints
 
+- Since 2026-12-03 the codebase is TypeScript/ESM: every `.js` path in this plan means `.ts`, tests are `*.test.ts` / `*.int.test.ts`, and the test harness from Task 0.1 already exists — skip Task 0.1.
 - Node `>=26`, Express 5, raw `pg` (no ORM), migrations are `backend/migrations/0NN_name.js` exporting `up(client)`/`down(client)`, numbered from `023` in the order of this plan.
 - Every new endpoint uses `requireAuth` except: `POST /api/email/inbound`, `GET /api/auth/oidc/start`, `GET /api/auth/oidc/callback`, `POST /api/auth/forgot`, `POST /api/auth/reset`, `POST /api/auth/mfa/verify`, `GET /api/auth/config`.
 - Ticket-scoped endpoints use `requireTicketAccess` (`backend/src/controllers/ticketController.js`) so requester/technician visibility stays in one place.
