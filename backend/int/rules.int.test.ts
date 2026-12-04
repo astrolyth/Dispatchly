@@ -12,9 +12,9 @@ before(resetDb);
 after(() => pool.end());
 
 test('an emailed ticket gets its SLA definitions like a web ticket', async () => {
-  const ticket = await createTicketFromEmail({ from: 'Jo <jo@example.test>', subject: 'Printer', text: 'Jammed' });
-  assert.ok(ticket);
-  const { rows } = await pool.query('SELECT 1 FROM ticket_slas WHERE ticket_id = $1', [ticket.id]);
+  const result = await createTicketFromEmail({ from: 'Jo <jo@example.test>', subject: 'Printer', text: 'Jammed' });
+  assert.ok(result);
+  const { rows } = await pool.query('SELECT 1 FROM ticket_slas WHERE ticket_id = $1', [result.ticket.id]);
   assert.ok(rows.length > 0);
 });
 

@@ -29,6 +29,13 @@ test('canViewTicket enforces requester / technician visibility', () => {
   assert.equal(canViewTicket({ role: 'agent', userId: 9 }, ticket), true);
 });
 
+test('canViewTicket lets watchers in, and only them', () => {
+  const ticket = { created_by_user_id: 1, assigned_to_user_id: 2 };
+  assert.equal(canViewTicket({ role: 'client', userId: 9 }, ticket, [9]), true);
+  assert.equal(canViewTicket({ role: 'client', userId: 8 }, ticket, [9]), false);
+  assert.equal(canViewTicket({ role: 'technician', userId: 9 }, ticket, [9]), true);
+});
+
 test('notification email HTML escapes the ticket title and message', () => {
   const html = buildHtml({
     message: '<img src=x>',

@@ -13,6 +13,8 @@ import {
 import { withTransaction } from '../db/tx.ts';
 import { recordAudit } from '../services/audit.ts';
 import { notifyTicketChanges, updateTicketFields } from '../services/ticketUpdates.ts';
+import { emailTicketUpdate } from '../services/ticketMailer.ts';
+import { watchingUserIds } from './watcherController.ts';
 import { authed, type Body, type Handler, type TicketPriority, type TicketRow } from '../types.ts';
 
 /**
@@ -27,7 +29,8 @@ const requireTicketAccess: Handler = async (req, res, next) => {
       [req.params.id]
     );
     if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
-    if (!canViewTicket(authed(req), ticket))
+    // Watchers are looked up only when the plain rule says no.
+    if (!canViewTicket(authed(req), ticket) && !canViewTicket(authed(req), ticket, await watchingUserIds(ticket.id)))
       return res.status(403).json({ error: 'Access denied' });
     next();
   } catch (err) {
@@ -108,12 +111,16 @@ function buildWhere(filters: TicketFilters) {
     conditions.push(`t.category = $${p()}`);
     values.push(filters.category);
   }
+  // Visibility (ticketVisibilityFilter): own/assigned tickets, plus tickets the user watches
+  const watched = (i: number) => `t.id IN (SELECT ticket_id FROM ticket_watchers WHERE user_id = $${i})`;
   if (filters.created_by_user_id != null) {
-    conditions.push(`t.created_by_user_id = $${p()}`);
+    const i = p();
+    conditions.push(`(t.created_by_user_id = $${i} OR ${watched(i)})`);
     values.push(filters.created_by_user_id);
   }
   if (filters.assigned_to_user_id != null) {
-    conditions.push(`t.assigned_to_user_id = $${p()}`);
+    const i = p();
+    conditions.push(`(t.assigned_to_user_id = $${i} OR ${watched(i)})`);
     values.push(filters.assigned_to_user_id);
   }
   if (filters.search) {
@@ -207,7 +214,7 @@ const getTicket: Handler = async (req, res, next) => {
     );
     if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
 
-    if (!canViewTicket(authed(req), ticket)) {
+    if (!canViewTicket(authed(req), ticket) && !canViewTicket(authed(req), ticket, await watchingUserIds(ticket.id))) {
       return res.status(403).json({ error: 'Access denied' });
     }
 
@@ -522,10 +529,7 @@ const addComment: Handler = async (req, res, next) => {
     } = await pool.query('SELECT * FROM tickets WHERE id = $1', [req.params.id]);
     if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
 
-    // Requesters can only comment on their own tickets
-    if (REQUESTER_ROLES.includes(role) && ticket.created_by_user_id !== userId) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
+    // Visibility (owner, assignee, watcher, staff) is checked by requireTicketAccess on the route.
 
     const [
       {
@@ -578,6 +582,11 @@ const addComment: Handler = async (req, res, next) => {
           );
         }
       }
+    }
+
+    // Public comments go out by email too (requester if email-only, and watchers); internal notes never do.
+    if (!internal) {
+      await emailTicketUpdate(ticket, { body: `${userName} wrote:\n\n${body}`, kind: 'reply', actorEmail: authed(req).email });
     }
 
     // If ticket auto-advanced to In Progress, also notify the requester

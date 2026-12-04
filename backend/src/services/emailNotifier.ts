@@ -46,6 +46,11 @@ function getTransporter() {
   return _transporter;
 }
 
+/** Tests swap in a recording transport; real code never calls this. */
+function __setTransportForTests(t: Transporter | null) {
+  _transporter = t;
+}
+
 const FROM = process.env.EMAIL_FROM || 'Dispatchly <noreply@dispatchly.local>';
 const APP_URL = process.env.APP_URL || 'http://localhost:5173';
 
@@ -205,8 +210,9 @@ async function sendNotificationEmail({
     });
   } catch (err) {
     // Non-fatal — email failure should never break the main flow
-    console.error(`[EmailNotifier] Failed to send to ${toEmail}:`, (err as Error).message);
+    // No address in the log (personal data); the ticket id is enough to investigate.
+    console.error(`[EmailNotifier] Failed to send ${type} email (ticket ${ticketId ?? '-'}):`, (err as Error).message);
   }
 }
 
-export { sendNotificationEmail, buildHtml };
+export { sendNotificationEmail, buildHtml, getTransporter, __setTransportForTests, FROM, APP_URL };

@@ -25,6 +25,7 @@ import {
 } from '../controllers/closeoutController.ts';
 import { getApproval, approveTicket, rejectTicket } from '../controllers/approvalController.ts';
 import { getTicketHistory } from '../controllers/auditController.ts';
+import { addWatcher, getWatchers, removeWatcher } from '../controllers/watcherController.ts';
 import { addAttachments, listAttachments, upload as uploadFiles } from '../controllers/attachmentController.ts';
 import { getTimeEntries, logTime } from '../controllers/timeController.ts';
 import { getTicketProblems } from '../controllers/problemController.ts';
@@ -133,6 +134,11 @@ router.post('/:id/reopen', requireTicketAccess, reopenTicket);
 // Files on the ticket (anyone who can see it; requesters never see internal ones)
 router.get('/:id/attachments', requireTicketAccess, listAttachments);
 router.post('/:id/attachments', requireTicketAccess, uploadFiles, addAttachments);
+
+// Watchers (people who follow the ticket and may view it)
+router.get('/:id/watchers', requireTicketAccess, getWatchers);
+router.post('/:id/watchers', requireTicketAccess, addWatcher);
+router.delete('/:id/watchers/:watcherId', requireTicketAccess, removeWatcher);
 
 // Field and event history (requesters get a filtered view)
 router.get('/:id/history', requireTicketAccess, getTicketHistory);

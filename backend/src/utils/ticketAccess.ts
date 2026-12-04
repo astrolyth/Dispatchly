@@ -6,6 +6,7 @@ type VisibilityColumn = 'created_by_user_id' | 'assigned_to_user_id';
 
 // The one visibility rule (used by GET /api/tickets and canViewTicket): requesters see
 // tickets they created, technicians see tickets assigned to them, other staff see everything.
+// Anyone restricted here also sees tickets they watch (ticket_watchers.user_id).
 // Returns { column, value } to restrict on, or null for no restriction.
 function ticketVisibilityFilter(
   user: Viewer
@@ -16,9 +17,13 @@ function ticketVisibilityFilter(
   return null;
 }
 
-function canViewTicket(user: Viewer, ticket: Pick<TicketRow, VisibilityColumn>) {
+function canViewTicket(
+  user: Viewer,
+  ticket: Pick<TicketRow, VisibilityColumn>,
+  watcherUserIds: readonly number[] = []
+) {
   const f = ticketVisibilityFilter(user);
-  return f === null || ticket[f.column] === f.value;
+  return f === null || ticket[f.column] === f.value || watcherUserIds.includes(user.userId);
 }
 
 // Fields a role may change via PATCH /api/tickets/:id.

@@ -15,6 +15,7 @@ import {
   CAN_ESCALATE,
   CAN_RESOLVE,
   REQUESTER_ROLES,
+  STAFF_ROLES,
   useCurrentUser,
 } from '../context/AuthContext';
 import type {
@@ -25,6 +26,7 @@ import type {
   LinkedProblem,
   TicketAttachment,
   TicketDetail,
+  TicketWatcher,
   TimeEntry,
   User,
 } from '../types';
@@ -40,19 +42,21 @@ export async function ticketDetailLoader({ params }: LoaderFunctionArgs): Promis
     dispatch: Dispatch | null;
     history: AuditEvent[];
     attachments: TicketAttachment[];
+    watchers: TicketWatcher[];
   }
 > {
   const res = await fetch(`/api/tickets/${params.id}`, { credentials: 'include' });
   if (!res.ok) throw new Response('Ticket not found', { status: res.status });
   const ticket: TicketDetail = await res.json();
 
-  const [timeRes, problemsRes, staffRes, dispatchRes, historyRes, attachmentsRes] = await Promise.all([
+  const [timeRes, problemsRes, staffRes, dispatchRes, historyRes, attachmentsRes, watchersRes] = await Promise.all([
     fetch(`/api/tickets/${params.id}/time`, { credentials: 'include' }),
     fetch(`/api/tickets/${params.id}/problems`, { credentials: 'include' }),
     fetch('/api/users/staff', { credentials: 'include' }),
     fetch(`/api/tickets/${params.id}/dispatch`, { credentials: 'include' }),
     fetch(`/api/tickets/${params.id}/history`, { credentials: 'include' }),
     fetch(`/api/tickets/${params.id}/attachments`, { credentials: 'include' }),
+    fetch(`/api/tickets/${params.id}/watchers`, { credentials: 'include' }),
   ]);
 
   const timeData: { entries: TimeEntry[]; totalMinutes: number } = timeRes.ok
@@ -66,6 +70,7 @@ export async function ticketDetailLoader({ params }: LoaderFunctionArgs): Promis
   const dispatch: Dispatch | null = dispatchRes.ok ? await dispatchRes.json() : null;
   const history: AuditEvent[] = historyRes.ok ? (await historyRes.json()).events : [];
   const attachments: TicketAttachment[] = attachmentsRes.ok ? (await attachmentsRes.json()).attachments : [];
+  const watchers: TicketWatcher[] = watchersRes.ok ? (await watchersRes.json()).watchers : [];
 
   return {
     ...ticket,
@@ -76,6 +81,7 @@ export async function ticketDetailLoader({ params }: LoaderFunctionArgs): Promis
     dispatch,
     history,
     attachments,
+    watchers,
   };
 }
 
@@ -196,6 +202,26 @@ export async function ticketDetailAction({
 
     case 'delete_attachment': {
       const res = await fetch(`/api/attachments/${formData.get('id')}`, { method: 'DELETE', credentials: 'include' });
+      const result: ApiError = await res.json();
+      return res.ok ? { ok: true, intent } : { error: result.error, intent };
+    }
+
+    case 'add_watcher': {
+      const res = await fetch(`/api/tickets/${params.id}/watchers`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: formData.get('email') }),
+      });
+      const result: ApiError = await res.json();
+      return res.ok ? { ok: true, intent } : { error: result.error, intent };
+    }
+
+    case 'remove_watcher': {
+      const res = await fetch(`/api/tickets/${params.id}/watchers/${formData.get('id')}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
       const result: ApiError = await res.json();
       return res.ok ? { ok: true, intent } : { error: result.error, intent };
     }
@@ -1071,6 +1097,59 @@ function AttachmentsCard({ attachments, canSeeInternal }: { attachments: TicketA
   );
 }
 
+// ─── Watchers ────────────────────────────────────────────────────────────────
+
+function WatchersCard({ watchers, ownerId }: { watchers: TicketWatcher[]; ownerId: number | null }) {
+  const user = useCurrentUser();
+  const adder = useFetcher<typeof ticketDetailAction>();
+  const remover = useFetcher<typeof ticketDetailAction>();
+  const formRef = useRef<HTMLFormElement>(null);
+  const isStaff = !!user && STAFF_ROLES.includes(user.role);
+  const canAdd = isStaff || (!!user && user.userId === ownerId);
+
+  useEffect(() => {
+    if (adder.state === 'idle' && adder.data?.ok) formRef.current?.reset();
+  }, [adder.state, adder.data]);
+
+  if (!canAdd && watchers.length === 0) return null;
+  return (
+    <div className="card p-5">
+      <h3 className="text-sm font-semibold text-gray-700 mb-1">Watchers</h3>
+      <p className="text-xs text-gray-400 mb-3">They can view this ticket and get its public updates by email.</p>
+      {watchers.length > 0 && (
+        <ul className="flex flex-wrap gap-2 mb-3">
+          {watchers.map((w) => (
+            <li key={w.id} className="badge bg-gray-100 text-gray-700 flex items-center gap-1">
+              <span title={w.email}>{w.name ?? w.email}</span>
+              {(isStaff || w.user_id === user?.userId) && (
+                <remover.Form method="post">
+                  <input type="hidden" name="_intent" value="remove_watcher" />
+                  <input type="hidden" name="id" value={w.id} />
+                  <button type="submit" className="text-gray-400 hover:text-gray-700" aria-label={`Remove ${w.email}`}>
+                    ×
+                  </button>
+                </remover.Form>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {canAdd && (
+        <adder.Form ref={formRef} method="post" className="flex gap-2">
+          <input type="hidden" name="_intent" value="add_watcher" />
+          <input type="email" name="email" required placeholder="name@example.com" aria-label="Watcher email" className="input flex-1 py-1.5" />
+          <button type="submit" className="btn-secondary" disabled={adder.state !== 'idle'}>
+            Add
+          </button>
+        </adder.Form>
+      )}
+      {(adder.data?.error || remover.data?.error) && (
+        <p className="text-xs text-red-600 mt-2">{adder.data?.error ?? remover.data?.error}</p>
+      )}
+    </div>
+  );
+}
+
 // ─── History (audit trail) ───────────────────────────────────────────────────
 
 const FIELD_LABELS: Record<string, string> = {
@@ -1147,6 +1226,7 @@ export function TicketDetailPage() {
     dispatch = null,
     history = [],
     attachments = [],
+    watchers = [],
     ...ticket
   } = useLoaderData<typeof ticketDetailLoader>();
   const closeFetcher = useFetcher<typeof ticketDetailAction>();
@@ -1386,6 +1466,8 @@ export function TicketDetailPage() {
           </div>
 
           <AttachmentsCard attachments={attachments} canSeeInternal={!['hr', 'client'].includes(role)} />
+
+          <WatchersCard watchers={watchers} ownerId={ticket.created_by_user_id} />
 
           <HistoryCard events={history} staff={staff} />
         </div>

@@ -69,6 +69,7 @@ export interface Ticket {
   resolved_at: string | null;
   created_at: string;
   assigned_to_user_id: number | null;
+  created_by_user_id: number | null;
   assignment_status: string;
   requires_onsite: boolean;
 }
@@ -509,4 +510,12 @@ export interface TicketAttachment {
   size_bytes: number;
   is_internal: boolean;
   created_at: string;
+}
+
+// Someone following a ticket (GET /api/tickets/:id/watchers); name is null for non-users
+export interface TicketWatcher {
+  id: number;
+  email: string;
+  user_id: number | null;
+  name: string | null;
 }

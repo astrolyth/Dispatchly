@@ -6,6 +6,7 @@ import { allowedTicketFields, formFlag } from '../utils/ticketAccess.ts';
 import { diffFields, recordAudit } from './audit.ts';
 import { notify, notifyMany, shortTitle } from './notifier.ts';
 import { onTicketResolved } from './scheduleManager.ts';
+import { emailTicketUpdate } from './ticketMailer.ts';
 import type { Role, TicketPriority, TicketRow } from '../types.ts';
 
 // userId null = a background job ('System').
@@ -161,6 +162,7 @@ async function notifyTicketChanges(before: TicketRow, after: TicketRow, actor: P
       if (id && id !== actor.userId) recipients.add(id);
     }
     await notifyMany([...recipients], after.id, 'ticket_updated', statusMessage(after.status, short));
+    await emailTicketUpdate(after, { body: `Status: ${before.status} → ${after.status}`, kind: 'status' });
     // Transition the assigned agent from busy → available/on_duty
     if (DONE.includes(after.status)) onTicketResolved(after.assigned_to_user_id).catch(() => {});
   }

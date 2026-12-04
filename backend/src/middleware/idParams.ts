@@ -1,6 +1,6 @@
 import type { Router } from 'express';
 
-const ID_PARAMS = ['id', 'userId', 'ticketId', 'skillId', 'team_id', 'user_id'];
+const ID_PARAMS = ['id', 'userId', 'ticketId', 'skillId', 'team_id', 'user_id', 'watcherId'];
 
 // Positive whole number that fits Postgres int4.
 const isValidId = (v?: string | null) => /^[1-9]\d{0,9}$/.test(v ?? '') && Number(v) <= 2147483647;

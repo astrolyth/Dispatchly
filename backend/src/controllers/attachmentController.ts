@@ -15,7 +15,9 @@ import {
   writeBuffer,
 } from '../services/attachmentStore.ts';
 import { canViewTicket, formFlag } from '../utils/ticketAccess.ts';
+import type { PoolClient } from 'pg';
 import { authed, type Handler } from '../types.ts';
+import { watchingUserIds } from './watcherController.ts';
 
 const MAX_FILES = 5;
 const maxBytes = () => (Number(process.env.MAX_UPLOAD_MB) || 10) * 1024 * 1024;
@@ -39,6 +41,54 @@ const upload: RequestHandler = (req, res, next) =>
     // busboy parse errors (malformed body) carry no status
     next(err.status ? err : httpError(400, `Upload rejected: ${err.message}`));
   });
+
+export interface IncomingFile {
+  name: string;
+  mime: string;
+  buffer: Buffer;
+}
+
+/**
+ * Store files and insert their rows inside the caller's transaction. Keys written to disk are pushed to
+ * `written` so the caller can remove them if the transaction rolls back.
+ */
+async function insertTicketFiles(
+  client: PoolClient,
+  o: {
+    ticketId: number;
+    files: IncomingFile[];
+    uploader: { userId: number | null; name: string };
+    internal: boolean;
+    commentId: number | null;
+    written: string[];
+  }
+) {
+  const rows = [];
+  for (const f of o.files) {
+    const key = buildTicketFileKey(o.ticketId);
+    await writeBuffer(key, f.buffer);
+    o.written.push(key);
+    const {
+      rows: [row],
+    } = await client.query(
+      `INSERT INTO ticket_attachments
+         (ticket_id, comment_id, uploaded_by_user_id, uploaded_by_name, original_name, storage_key,
+          mime_type, size_bytes, is_internal)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING ${PUBLIC_COLS}`,
+      [o.ticketId, o.commentId, o.uploader.userId, o.uploader.name, safeDisplayName(f.name),
+        key, f.mime || 'application/octet-stream', f.buffer.length, o.internal]
+    );
+    rows.push(row);
+  }
+  await recordAudit(client, {
+    entityType: 'ticket',
+    entityId: o.ticketId,
+    action: 'attachment_added',
+    actor: o.uploader,
+    changes: rows.map((r) => ({ field: 'attachment', old: null, new: r.original_name })),
+  });
+  return rows;
+}
 
 /** POST /api/tickets/:id/attachments (multipart: files[], is_internal?, comment_id?) */
 const addAttachments: Handler = async (req, res, next) => {
@@ -64,30 +114,14 @@ const addAttachments: Handler = async (req, res, next) => {
         ]);
         if (!rowCount) throw httpError(400, 'comment_id is not a comment on this ticket');
       }
-      const rows = [];
-      for (const f of files) {
-        const key = buildTicketFileKey(ticketId);
-        await writeBuffer(key, f.buffer);
-        written.push(key);
-        const {
-          rows: [row],
-        } = await client.query(
-          `INSERT INTO ticket_attachments
-             (ticket_id, comment_id, uploaded_by_user_id, uploaded_by_name, original_name, storage_key,
-              mime_type, size_bytes, is_internal)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING ${PUBLIC_COLS}`,
-          [ticketId, commentId, userId, name, safeDisplayName(f.originalname), key, f.mimetype || 'application/octet-stream', f.size, internal]
-        );
-        rows.push(row);
-      }
-      await recordAudit(client, {
-        entityType: 'ticket',
-        entityId: ticketId,
-        action: 'attachment_added',
-        actor: { userId, name },
-        changes: rows.map((r) => ({ field: 'attachment', old: null, new: r.original_name })),
+      return insertTicketFiles(client, {
+        ticketId,
+        files: files.map((f) => ({ name: f.originalname, mime: f.mimetype, buffer: f.buffer })),
+        uploader: { userId, name },
+        internal,
+        commentId,
+        written,
       });
-      return rows;
     }).catch(async (err) => {
       // Rolled back: the files written for this attempt have no rows.
       for (const key of written) await removeKey(key).catch(() => {});
@@ -126,7 +160,9 @@ async function loadVisible(req: Parameters<Handler>[0], id: string) {
     [id]
   );
   if (!a) throw httpError(404, 'Attachment not found');
-  if (!canViewTicket(authed(req), a)) throw httpError(403, 'Access denied');
+  if (!canViewTicket(authed(req), a) && !canViewTicket(authed(req), a, await watchingUserIds(a.ticket_id))) {
+    throw httpError(403, 'Access denied');
+  }
   // Internal files do not exist as far as requesters can tell.
   if (a.is_internal && REQUESTER_ROLES.includes(authed(req).role)) throw httpError(404, 'Attachment not found');
   return a;
@@ -188,4 +224,4 @@ const deleteAttachment: Handler = async (req, res, next) => {
   }
 };
 
-export { upload, addAttachments, listAttachments, downloadAttachment, deleteAttachment };
+export { upload, addAttachments, listAttachments, downloadAttachment, deleteAttachment, insertTicketFiles, maxBytes, MAX_FILES };

@@ -51,13 +51,24 @@ async function pollOnce(client: ImapFlow = newClient()) {
     for await (const msg of client.fetch(messages, { source: true })) {
       if (!msg.source) continue; // requested with { source: true }, so always present
       const parsed = await simpleParser(msg.source);
-      const ticket = await createTicketFromEmail({
+      const refs = parsed.references;
+      const result = await createTicketFromEmail({
         from: parsed.from?.text ?? '',
         subject: parsed.subject ?? '',
         text: parsed.text ?? parsed.html ?? '',
         messageId: parsed.messageId,
+        inReplyTo: parsed.inReplyTo,
+        references: Array.isArray(refs) ? refs.join(' ') : refs,
+        cc: (Array.isArray(parsed.cc) ? parsed.cc : parsed.cc ? [parsed.cc] : []).flatMap((a) =>
+          a.value.map((v) => v.address ?? '').filter(Boolean)
+        ),
+        attachments: parsed.attachments.map((a) => ({
+          name: a.filename ?? 'attachment',
+          mime: a.contentType,
+          buffer: a.content,
+        })),
       });
-      if (ticket) created++;
+      if (result) created++;
       handled.push(msg.seq); // new or duplicate: either way it is done
     }
     // After the loop: imapflow runs one command at a time, so flagging inside fetch() deadlocks.
