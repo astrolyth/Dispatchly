@@ -34,16 +34,6 @@ const requireTicketAccess: Handler = async (req, res, next) => {
   }
 };
 
-// ─── Notification helpers (thin wrappers kept for backward compat) ────────────
-
-async function notifyUser(...args: Parameters<typeof notify>) {
-  return notify(...args);
-}
-
-async function notifyUsers(...args: Parameters<typeof notifyMany>) {
-  return notifyMany(...args);
-}
-
 // ─── Spawn ticket_slas for a newly created ticket ────────────────────────────
 
 async function spawnTicketSlas(
@@ -335,7 +325,7 @@ const createTicket: Handler = async (req, res, next) => {
           ticket.assignment_status = 'pending_acceptance';
 
           // Page the on-call user
-          await notifyUser(
+          await notify(
             oncallUser.id,
             ticket.id,
             'sla_breached',
@@ -346,7 +336,7 @@ const createTicket: Handler = async (req, res, next) => {
           const managers = await managerIds();
           await Promise.all(
             managers.map((m) =>
-              notifyUser(
+              notify(
                 m,
                 ticket.id,
                 'ticket_assigned',
@@ -364,7 +354,7 @@ const createTicket: Handler = async (req, res, next) => {
     if (isRequester) {
       const staff = await managerIds();
       const msg = `New ticket from ${requester_name}: "${short}"`;
-      await Promise.all(staff.map((s) => notifyUser(s, ticket.id, 'new_ticket', msg)));
+      await Promise.all(staff.map((s) => notify(s, ticket.id, 'new_ticket', msg)));
     }
 
     // Spawn SLA definition instances for this ticket (non-blocking)
@@ -495,7 +485,7 @@ const updateTicket: Handler = async (req, res, next) => {
       if (ticket.assigned_to_user_id && ticket.assigned_to_user_id !== actorId) {
         recipients.add(ticket.assigned_to_user_id);
       }
-      await notifyUsers([...recipients], ticket.id, 'ticket_updated', msg);
+      await notifyMany([...recipients], ticket.id, 'ticket_updated', msg);
     }
 
     // Assignment changed — notify new assignee
@@ -505,7 +495,7 @@ const updateTicket: Handler = async (req, res, next) => {
       ticket.assigned_to_user_id &&
       ticket.assigned_to_user_id !== actorId
     ) {
-      await notifyUser(
+      await notify(
         ticket.assigned_to_user_id,
         ticket.id,
         'ticket_assigned',
@@ -582,7 +572,7 @@ const escalateTicket: Handler = async (req, res, next) => {
     if (ticket.assigned_to_user_id && ticket.assigned_to_user_id !== actorId) {
       recipients.add(ticket.assigned_to_user_id);
     }
-    await notifyUsers([...recipients], ticket.id, 'ticket_escalated', escMsg);
+    await notifyMany([...recipients], ticket.id, 'ticket_escalated', escMsg);
 
     res.json({ ticket: enrich(updated), escalation });
   } catch (err) {
@@ -639,7 +629,7 @@ const addComment: Handler = async (req, res, next) => {
       if (REQUESTER_ROLES.includes(role)) {
         // Client/requester replied → notify assigned agent
         if (ticket.assigned_to_user_id && ticket.assigned_to_user_id !== userId) {
-          await notifyUser(
+          await notify(
             ticket.assigned_to_user_id,
             ticket.id,
             'ticket_replied',
@@ -649,7 +639,7 @@ const addComment: Handler = async (req, res, next) => {
       } else {
         // Staff replied → notify requester
         if (ticket.created_by_user_id && ticket.created_by_user_id !== userId) {
-          await notifyUser(
+          await notify(
             ticket.created_by_user_id,
             ticket.id,
             'ticket_replied',
@@ -662,7 +652,7 @@ const addComment: Handler = async (req, res, next) => {
     // If ticket auto-advanced to In Progress, also notify the requester
     if (ticket.status === 'New' && !REQUESTER_ROLES.includes(role)) {
       if (ticket.created_by_user_id && ticket.created_by_user_id !== userId) {
-        await notifyUser(
+        await notify(
           ticket.created_by_user_id,
           ticket.id,
           'ticket_updated',
@@ -763,7 +753,7 @@ const acceptAssignment: Handler = async (req, res, next) => {
     const managers = await managerIds();
     await Promise.all(
       managers.map((m) =>
-        notifyUser(
+        notify(
           m,
           ticket.id,
           'ticket_assigned',
@@ -817,7 +807,7 @@ const declineAssignment: Handler = async (req, res, next) => {
       ? `${actorName} declined ticket "${short}": ${reason}`
       : `${actorName} declined ticket "${short}" — needs reassignment`;
     const managers = await managerIds();
-    await Promise.all(managers.map((m) => notifyUser(m, ticket.id, 'ticket_assigned', msg)));
+    await Promise.all(managers.map((m) => notify(m, ticket.id, 'ticket_assigned', msg)));
 
     res.json({ ok: true });
   } catch (err) {

@@ -105,10 +105,6 @@ function setBusinessHoursConfig(config: Partial<BusinessHoursConfigRow> | null |
   }
 }
 
-function getBusinessHoursConfig() {
-  return _bizHoursConfig;
-}
-
 // ─── Business Minutes Calculation ────────────────────────────────────────────
 
 /**
@@ -277,6 +273,5 @@ export {
   isCurrentlyInBusinessHours,
   localTime,
   setBusinessHoursConfig,
-  getBusinessHoursConfig,
   DEFAULT_BIZ_HOURS,
 };

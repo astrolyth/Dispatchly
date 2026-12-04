@@ -33,7 +33,6 @@ import {
 } from '../controllers/dispatchController.ts';
 import {
   CAN_ESCALATE,
-  CAN_RESOLVE,
   CAN_CONVERT_KB,
   CAN_DISPATCH,
   CAN_FIELD_WORK,

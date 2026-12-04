@@ -27,7 +27,6 @@ const TICKET_STATUSES = [
 ] as const;
 const TICKET_TYPES = ['Incident', 'Service Request'] as const;
 const TICKET_PRIORITIES = ['P1', 'P2', 'P3', 'P4'] as const;
-const TICKET_CATEGORIES = Object.keys(ESCALATION_TEAMS);
 
 // User roles — ordered from highest to lowest privilege
 const ROLES = ['admin', 'manager', 'agent', 'technician', 'specialist', 'hr', 'client'] as const;
@@ -89,7 +88,6 @@ export {
   TICKET_STATUSES,
   TICKET_TYPES,
   TICKET_PRIORITIES,
-  TICKET_CATEGORIES,
   ROLES,
   STAFF_ROLES,
   REQUESTER_ROLES,
