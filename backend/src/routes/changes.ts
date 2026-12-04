@@ -1,3 +1,4 @@
+import { guardIdParams } from '../middleware/idParams.ts';
 import { Router } from 'express';
 import { requireAuth, requireRole } from '../middleware/auth.ts';
 import {
@@ -12,6 +13,7 @@ import {
 } from '../controllers/changeController.ts';
 
 const router = Router();
+guardIdParams(router);
 router.use(requireAuth, requireRole('admin', 'manager', 'agent', 'technician', 'specialist'));
 
 router.get('/', getChanges);

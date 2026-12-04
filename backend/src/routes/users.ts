@@ -1,3 +1,4 @@
+import { guardIdParams } from '../middleware/idParams.ts';
 import { Router } from 'express';
 import {
   getUsers,
@@ -12,10 +13,15 @@ import {
 import { requireAuth, requireRole } from '../middleware/auth.ts';
 
 const router = Router();
+guardIdParams(router);
 router.use(requireAuth);
 
 // Staff listing — admin + manager can access
-router.get('/staff', requireRole('admin', 'manager', 'agent', 'technician', 'specialist'), getStaff);
+router.get(
+  '/staff',
+  requireRole('admin', 'manager', 'agent', 'technician', 'specialist'),
+  getStaff
+);
 
 // Own availability update — any authenticated staff
 router.patch('/me/availability', updateAvailability);

@@ -5,7 +5,12 @@ import { getCurrentOncallUser } from './oncallController.ts';
 import { notify, notifyMany } from '../services/notifier.ts';
 import { autoAssign } from '../services/skillsRouter.ts';
 import { onTicketResolved } from '../services/scheduleManager.ts';
-import { canViewTicket } from '../utils/ticketAccess.ts';
+import {
+  canViewTicket,
+  ticketVisibilityFilter,
+  allowedTicketFields,
+  formFlag,
+} from '../utils/ticketAccess.ts';
 import { withTransaction } from '../db/tx.ts';
 import { authed, type Body, type Handler, type TicketPriority, type TicketRow } from '../types.ts';
 
@@ -21,7 +26,8 @@ const requireTicketAccess: Handler = async (req, res, next) => {
       [req.params.id]
     );
     if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
-    if (!canViewTicket(authed(req), ticket)) return res.status(403).json({ error: 'Access denied' });
+    if (!canViewTicket(authed(req), ticket))
+      return res.status(403).json({ error: 'Access denied' });
     next();
   } catch (err) {
     next(err);
@@ -40,15 +46,22 @@ async function notifyUsers(...args: Parameters<typeof notifyMany>) {
 
 // ─── Spawn ticket_slas for a newly created ticket ────────────────────────────
 
-async function spawnTicketSlas(ticketId: number, priority: TicketPriority, category: string | null) {
+async function spawnTicketSlas(
+  ticketId: number,
+  priority: TicketPriority,
+  category: string | null
+) {
   try {
     // Find all active SLA definitions that match this ticket's priority/category
-    const { rows: defs } = await pool.query(`
+    const { rows: defs } = await pool.query(
+      `
       SELECT id FROM sla_definitions
       WHERE is_active = TRUE
         AND (priority_filter IS NULL OR $1 = ANY(priority_filter))
         AND (category_filter IS NULL OR $2 = ANY(category_filter))
-    `, [priority, category]);
+    `,
+      [priority, category]
+    );
 
     if (!defs.length) return;
 
@@ -146,16 +159,11 @@ function buildWhere(filters: TicketFilters) {
 const getTickets: Handler = async (req, res, next) => {
   try {
     const { status, priority, type, category, search, page = 1, limit = 25 } = req.query;
-    const { role, userId } = authed(req);
     const offset = (parseInt(String(page), 10) - 1) * parseInt(String(limit), 10);
 
     // Role-based visibility
-    const roleFilters: Pick<TicketFilters, 'created_by_user_id' | 'assigned_to_user_id'> = {};
-    if (REQUESTER_ROLES.includes(role)) {
-      roleFilters.created_by_user_id = userId;
-    } else if (role === 'technician') {
-      roleFilters.assigned_to_user_id = userId;
-    }
+    const vis = ticketVisibilityFilter(authed(req));
+    const roleFilters: Pick<TicketFilters, 'created_by_user_id' | 'assigned_to_user_id'> = vis ? { [vis.column]: vis.value } : {};
 
     const { where, values, nextN } = buildWhere({
       status,
@@ -270,6 +278,8 @@ const createTicket: Handler = async (req, res, next) => {
       title,
       description,
     } = req.body;
+    // Staff only; requesters cannot flag a site visit
+    const requires_onsite = !isRequester && formFlag(req.body.requires_onsite);
 
     // Requester roles cannot set priority — fixed to P3
     const priority = isRequester ? 'P3' : (req.body.priority ?? 'P3');
@@ -286,8 +296,8 @@ const createTicket: Handler = async (req, res, next) => {
       `INSERT INTO tickets
          (requester_name, requester_email, department, location,
           type, priority, category, title, description, sla_minutes,
-          created_by_user_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+          created_by_user_id, requires_onsite)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
        RETURNING *`,
       [
         requester_name,
@@ -301,6 +311,7 @@ const createTicket: Handler = async (req, res, next) => {
         description,
         sla_minutes,
         userId,
+        requires_onsite,
       ]
     );
 
@@ -322,7 +333,9 @@ const createTicket: Handler = async (req, res, next) => {
 
           // Page the on-call user
           await notifyUser(
-            oncallUser.id, ticket.id, 'sla_breached',
+            oncallUser.id,
+            ticket.id,
+            'sla_breached',
             `🚨 P1 AUTO-ASSIGNED: "${shortTitle}" — you are on call. Please respond immediately.`
           );
 
@@ -332,8 +345,12 @@ const createTicket: Handler = async (req, res, next) => {
           );
           await Promise.all(
             managers.map((m) =>
-              notifyUser(m.id, ticket.id, 'ticket_assigned',
-                `P1 ticket auto-assigned to ${oncallUser.name}: "${shortTitle}"`)
+              notifyUser(
+                m.id,
+                ticket.id,
+                'ticket_assigned',
+                `P1 ticket auto-assigned to ${oncallUser.name}: "${shortTitle}"`
+              )
             )
           );
         }
@@ -348,11 +365,7 @@ const createTicket: Handler = async (req, res, next) => {
         `SELECT id FROM users WHERE role IN ('admin','manager') AND is_active = TRUE`
       );
       const msg = `New ticket from ${requester_name}: "${shortTitle}"`;
-      await Promise.all(
-        staff.map((s) =>
-          notifyUser(s.id, ticket.id, 'new_ticket', msg)
-        )
-      );
+      await Promise.all(staff.map((s) => notifyUser(s.id, ticket.id, 'new_ticket', msg)));
     }
 
     // Spawn SLA definition instances for this ticket (non-blocking)
@@ -360,12 +373,18 @@ const createTicket: Handler = async (req, res, next) => {
 
     // Skills-based auto-assignment (non-blocking, only if ticket is unassigned)
     if (!ticket.assigned_to_user_id) {
-      autoAssign(ticket).then((agent) => {
-        if (agent) {
-          notify(ticket.created_by_user_id, ticket.id, 'ticket_assigned',
-            `Ticket #${ticket.id} was auto-assigned to ${agent.name} based on skills and availability.`);
-        }
-      }).catch(() => {});
+      autoAssign(ticket)
+        .then((agent) => {
+          if (agent) {
+            notify(
+              ticket.created_by_user_id,
+              ticket.id,
+              'ticket_assigned',
+              `Ticket #${ticket.id} was auto-assigned to ${agent.name} based on skills and availability.`
+            );
+          }
+        })
+        .catch(() => {});
     }
 
     res.status(201).json(enrich(ticket));
@@ -380,19 +399,27 @@ const createTicket: Handler = async (req, res, next) => {
 const updateTicket: Handler = async (req, res, next) => {
   try {
     const { role, userId: actorId } = authed(req);
-    const ALLOWED = [
-      'status',
-      'priority',
-      'category',
-      'title',
-      'description',
-      'resolution_notes',
-      'resolved_at',
-      'closed_at',
-      'kb_article_id',
-    ];
-    // Only admin/manager can reassign tickets
-    if (['admin', 'manager'].includes(role)) ALLOWED.push('assigned_to_user_id');
+    const ALLOWED = allowedTicketFields(role);
+    // Form posts can send the string "false", which is truthy: coerce explicitly
+    if (req.body.requires_onsite !== undefined) {
+      req.body.requires_onsite = formFlag(req.body.requires_onsite);
+    }
+    // Clearing the flag hides the ticket from the board and /field — an in-flight visit would be
+    // stranded with no legal next action anywhere. Cancel the dispatch first.
+    if (req.body.requires_onsite === false && ALLOWED.includes('requires_onsite')) {
+      const {
+        rows: [live],
+      } = await pool.query(
+        `SELECT state FROM ticket_dispatch
+         WHERE ticket_id = $1 AND state NOT IN ('closed','cancelled')`,
+        [req.params.id]
+      );
+      if (live) {
+        return res
+          .status(409)
+          .json({ error: `Visit is ${live.state}; cancel the dispatch before clearing this flag` });
+      }
+    }
 
     const sets = [];
     const values = [];
@@ -443,10 +470,10 @@ const updateTicket: Handler = async (req, res, next) => {
       req.body.assigned_to_user_id !== oldTicket.assigned_to_user_id
     ) {
       const newStatus = req.body.assigned_to_user_id ? 'pending_acceptance' : 'unassigned';
-      await pool.query(
-        'UPDATE tickets SET assignment_status = $1 WHERE id = $2',
-        [newStatus, req.params.id]
-      );
+      await pool.query('UPDATE tickets SET assignment_status = $1 WHERE id = $2', [
+        newStatus,
+        req.params.id,
+      ]);
       // Update local copy so notification logic below sees correct state
       ticket.assignment_status = newStatus;
     }
@@ -485,11 +512,13 @@ const updateTicket: Handler = async (req, res, next) => {
 
     // Mark all active ticket_slas as 'met' when ticket is resolved/closed
     if (typeof req.body.status === 'string' && ['Resolved', 'Closed'].includes(req.body.status)) {
-      pool.query(
-        `UPDATE ticket_slas SET status = 'met', met_at = NOW()
+      pool
+        .query(
+          `UPDATE ticket_slas SET status = 'met', met_at = NOW()
          WHERE ticket_id = $1 AND status = 'active'`,
-        [ticket.id]
-      ).catch(() => {});
+          [ticket.id]
+        )
+        .catch(() => {});
       // Transition assigned agent from busy → available/on_duty
       if (ticket.assigned_to_user_id) {
         onTicketResolved(ticket.assigned_to_user_id).catch(() => {});
@@ -733,7 +762,9 @@ const acceptAssignment: Handler = async (req, res, next) => {
     await Promise.all(
       managers.map((m) =>
         notifyUser(
-          m.id, ticket.id, 'ticket_assigned',
+          m.id,
+          ticket.id,
+          'ticket_assigned',
           `${actorName} accepted assignment of ticket "${shortTitle}"`
         )
       )
@@ -764,12 +795,18 @@ const declineAssignment: Handler = async (req, res, next) => {
       return res.status(400).json({ error: 'Assignment is not pending acceptance' });
     }
 
-    // Clear assignment
+    // Clear assignment — including the dispatch row, or the board shows the decliner's name
+    // against an unassigned ticket and a re-dispatch would keep that stale id.
     await pool.query(
       `UPDATE tickets
          SET assigned_to_user_id = NULL, assignment_status = 'unassigned', updated_at = NOW()
        WHERE id = $1`,
       [ticket.id]
+    );
+    await pool.query(
+      `UPDATE ticket_dispatch SET technician_user_id = NULL, updated_at = NOW()
+       WHERE ticket_id = $1 AND technician_user_id = $2`,
+      [ticket.id, userId]
     );
 
     // Notify admin/manager
@@ -780,9 +817,7 @@ const declineAssignment: Handler = async (req, res, next) => {
     const { rows: managers } = await pool.query(
       `SELECT id FROM users WHERE role IN ('admin','manager') AND is_active = TRUE`
     );
-    await Promise.all(
-      managers.map((m) => notifyUser(m.id, ticket.id, 'ticket_assigned', msg))
-    );
+    await Promise.all(managers.map((m) => notifyUser(m.id, ticket.id, 'ticket_assigned', msg)));
 
     res.json({ ok: true });
   } catch (err) {

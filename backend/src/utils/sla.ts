@@ -56,7 +56,11 @@ function formatterFor(timeZone: string | null | undefined) {
   let fmt = _formatters.get(tz);
   if (!fmt) {
     const opts: Intl.DateTimeFormatOptions = {
-      weekday: 'short', hour: 'numeric', minute: 'numeric', second: 'numeric', hourCycle: 'h23',
+      weekday: 'short',
+      hour: 'numeric',
+      minute: 'numeric',
+      second: 'numeric',
+      hourCycle: 'h23',
     };
     try {
       fmt = new Intl.DateTimeFormat('en-US', { ...opts, timeZone: tz });
@@ -70,8 +74,17 @@ function formatterFor(timeZone: string | null | undefined) {
 
 /** Local { day (0=Sun), hour, minute, second } of `date` in `timeZone`. Bad zones fall back to UTC. */
 function localTime(timeZone: string | null | undefined, date = new Date()) {
-  const p = Object.fromEntries(formatterFor(timeZone).formatToParts(date).map((x) => [x.type, x.value]));
-  return { day: WEEKDAYS[p.weekday], hour: Number(p.hour), minute: Number(p.minute), second: Number(p.second) };
+  const p = Object.fromEntries(
+    formatterFor(timeZone)
+      .formatToParts(date)
+      .map((x) => [x.type, x.value])
+  );
+  return {
+    day: WEEKDAYS[p.weekday],
+    hour: Number(p.hour),
+    minute: Number(p.minute),
+    second: Number(p.second),
+  };
 }
 
 // Module-level cache — updated by loadBusinessHoursConfig()
@@ -85,9 +98,9 @@ function setBusinessHoursConfig(config: Partial<BusinessHoursConfigRow> | null |
   if (config) {
     _bizHoursConfig = {
       startHour: config.start_hour ?? DEFAULT_BIZ_HOURS.startHour,
-      endHour:   config.end_hour   ?? DEFAULT_BIZ_HOURS.endHour,
-      workDays:  config.work_days  ?? DEFAULT_BIZ_HOURS.workDays,
-      timezone:  config.timezone   ?? DEFAULT_BIZ_HOURS.timezone,
+      endHour: config.end_hour ?? DEFAULT_BIZ_HOURS.endHour,
+      workDays: config.work_days ?? DEFAULT_BIZ_HOURS.workDays,
+      timezone: config.timezone ?? DEFAULT_BIZ_HOURS.timezone,
     };
   }
 }
@@ -205,11 +218,7 @@ function computeSla(
  */
 function isCurrentlyInBusinessHours(config = _bizHoursConfig, now = new Date()) {
   const { day, hour } = localTime(config.timezone, now);
-  return (
-    config.workDays.includes(day) &&
-    hour >= config.startHour &&
-    hour < config.endHour
-  );
+  return config.workDays.includes(day) && hour >= config.startHour && hour < config.endHour;
 }
 
 // ─── Compute SLA for a specific ticket_slas record ───────────────────────────
@@ -234,9 +243,8 @@ function computeTicketSla(
     : (now.getTime() - new Date(ticketSla.started_at).getTime()) / 60000;
 
   const remaining = slaDef.target_minutes - elapsed;
-  const pct = slaDef.target_minutes > 0
-    ? Math.min(200, (elapsed / slaDef.target_minutes) * 100)
-    : 0;
+  const pct =
+    slaDef.target_minutes > 0 ? Math.min(200, (elapsed / slaDef.target_minutes) * 100) : 0;
 
   return {
     elapsed: Math.round(elapsed),

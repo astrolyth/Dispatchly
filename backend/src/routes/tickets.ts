@@ -1,5 +1,7 @@
 import express from 'express';
 const router = express.Router();
+guardIdParams(router);
+import { guardIdParams } from '../middleware/idParams.ts';
 import { validate } from '../middleware/validate.ts';
 import { requireAuth, requireRole } from '../middleware/auth.ts';
 import {
@@ -14,10 +16,28 @@ import {
   declineAssignment,
   requireTicketAccess,
 } from '../controllers/ticketController.ts';
+import {
+  submitCloseout,
+  uploadPhoto,
+  closeCall,
+  upload,
+} from '../controllers/closeoutController.ts';
 import { getApproval, approveTicket, rejectTicket } from '../controllers/approvalController.ts';
 import { getTimeEntries, logTime } from '../controllers/timeController.ts';
 import { getTicketProblems } from '../controllers/problemController.ts';
-import { CAN_ESCALATE, CAN_RESOLVE, CAN_CONVERT_KB } from '../config/constants.ts';
+import {
+  getDispatch,
+  createDispatch,
+  cancelDispatch,
+  transition,
+} from '../controllers/dispatchController.ts';
+import {
+  CAN_ESCALATE,
+  CAN_RESOLVE,
+  CAN_CONVERT_KB,
+  CAN_DISPATCH,
+  CAN_FIELD_WORK,
+} from '../config/constants.ts';
 
 // All ticket routes require authentication
 router.use(requireAuth);
@@ -57,6 +77,45 @@ router.post(
   requireTicketAccess,
   logTime
 );
+
+// Field dispatch
+router.get('/:id/dispatch', requireTicketAccess, getDispatch);
+router.post('/:id/dispatch', requireRole(...CAN_DISPATCH), requireTicketAccess, createDispatch);
+router.post(
+  '/:id/dispatch/cancel',
+  requireRole(...CAN_DISPATCH),
+  requireTicketAccess,
+  cancelDispatch
+);
+router.post(
+  '/:id/dispatch/en-route',
+  requireRole(...CAN_FIELD_WORK),
+  requireTicketAccess,
+  transition('en_route')
+);
+router.post(
+  '/:id/dispatch/on-site',
+  requireRole(...CAN_FIELD_WORK),
+  requireTicketAccess,
+  transition('on_site')
+);
+
+router.post(
+  '/:id/dispatch/closeout',
+  requireRole(...CAN_FIELD_WORK),
+  requireTicketAccess,
+  // After auth on purpose: only an authorised caller may make us parse 2MB. index.js skips the global parser here.
+  express.json({ limit: '2mb' }),
+  submitCloseout
+);
+router.post(
+  '/:id/dispatch/photos',
+  requireRole(...CAN_FIELD_WORK),
+  requireTicketAccess,
+  upload,
+  uploadPhoto
+);
+router.post('/:id/dispatch/close', requireRole(...CAN_FIELD_WORK), requireTicketAccess, closeCall);
 
 // Assignment accept / decline — technicians only
 router.post('/:id/accept', requireRole('technician', 'agent', 'specialist'), acceptAssignment);

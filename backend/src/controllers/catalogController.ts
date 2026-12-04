@@ -5,7 +5,7 @@ import type { Response } from 'express';
 import { authed, type CatalogItemRow, type Req, type TicketPriority } from '../types.ts';
 
 // GET /api/catalog — list active catalog items (with fields)
-async function getCatalogItems(req: Req, res: Response) {
+async function getCatalogItems(_req: Req, res: Response) {
   const { rows: items } = await pool.query(
     `SELECT * FROM catalog_items WHERE is_active = TRUE ORDER BY sort_order, name`
   );
@@ -52,9 +52,10 @@ async function getCatalogItem(req: Req, res: Response) {
 async function submitCatalogItem(req: Req, res: Response) {
   const {
     rows: [item],
-  } = await pool.query<CatalogItemRow>(`SELECT * FROM catalog_items WHERE id = $1 AND is_active = TRUE`, [
-    req.params.id,
-  ]);
+  } = await pool.query<CatalogItemRow>(
+    `SELECT * FROM catalog_items WHERE id = $1 AND is_active = TRUE`,
+    [req.params.id]
+  );
   if (!item) return res.status(404).json({ error: 'Catalog item not found' });
 
   const { body, additionalInfo } = req.body;
@@ -72,7 +73,9 @@ async function submitCatalogItem(req: Req, res: Response) {
   if (!description.trim()) description = `Request for: ${item.name}`;
 
   const requesterName = isRequester ? authed(req).name : req.body.requesterName || authed(req).name;
-  const requesterEmail = isRequester ? authed(req).email : req.body.requesterEmail || authed(req).email;
+  const requesterEmail = isRequester
+    ? authed(req).email
+    : req.body.requesterEmail || authed(req).email;
   const priority: TicketPriority = isRequester ? 'P3' : item.default_priority || 'P3';
   const slaMinutes = SLA_MINUTES[priority] || SLA_MINUTES.P3;
   const initialStatus = item.requires_approval ? 'Pending Approval' : 'New';

@@ -42,3 +42,5 @@ export const CAN_ESCALATE: Role[] = ['admin', 'manager', 'agent'];
 export const CAN_RESOLVE: Role[] = ['admin', 'manager', 'agent', 'technician', 'specialist'];
 export const CAN_MANAGE_KB: Role[] = ['admin', 'manager', 'specialist'];
 export const CAN_CONVERT_KB: Role[] = ['admin', 'manager', 'agent', 'specialist'];
+export const CAN_DISPATCH: Role[] = ['admin', 'manager', 'agent'];
+export const CAN_FIELD_WORK: Role[] = ['technician', 'agent', 'specialist'];

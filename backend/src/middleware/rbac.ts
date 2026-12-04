@@ -23,12 +23,12 @@ import type { Role } from '../types.ts';
 // ── Permission inheritance: if you have the "broader" permission,
 //    you also have the "narrower" ones ─────────────────────────────────────────
 const IMPLIES = {
-  'read:all':         ['read:team',        'read:own'],
-  'read:team':        ['read:own'],
-  'update:all':       ['update:reports',   'update:own', 'update:assigned'],
-  'update:reports':   ['update:own'],
-  'assign:all':       ['assign:reports',   'assign:own'],
-  'assign:reports':   ['assign:own'],
+  'read:all': ['read:team', 'read:own'],
+  'read:team': ['read:own'],
+  'update:all': ['update:reports', 'update:own', 'update:assigned'],
+  'update:reports': ['update:own'],
+  'assign:all': ['assign:reports', 'assign:own'],
+  'assign:reports': ['assign:own'],
 };
 
 /**
@@ -55,12 +55,15 @@ async function getRolePermissions(role: Role) {
   if (cached && (_roleCacheExpiry.get(role) ?? 0) > now) {
     return cached;
   }
-  const { rows } = await pool.query<{ resource: string; action: string }>(`
+  const { rows } = await pool.query<{ resource: string; action: string }>(
+    `
     SELECT p.resource, p.action
     FROM role_permissions rp
     JOIN permissions p ON p.id = rp.permission_id
     WHERE rp.role = $1
-  `, [role]);
+  `,
+    [role]
+  );
   const perms = new Set(rows.map((r) => `${r.resource}:${r.action}`));
   _roleCache.set(role, perms);
   _roleCacheExpiry.set(role, now + CACHE_TTL_MS);
@@ -79,7 +82,8 @@ async function canAccess(req: Request, resource: string, action: string) {
   const satisfiers = satisfiedBy(action).map((a) => `${resource}:${a}`);
 
   // 1. Check explicit user overrides first
-  const override = await pool.query<{ granted: boolean }>(`
+  const override = await pool.query<{ granted: boolean }>(
+    `
     SELECT up.granted
     FROM user_permissions up
     JOIN permissions p ON p.id = up.permission_id
@@ -89,7 +93,9 @@ async function canAccess(req: Request, resource: string, action: string) {
       AND (up.expires_at IS NULL OR up.expires_at > NOW())
     ORDER BY up.granted DESC   -- explicit GRANT takes precedence over DENY
     LIMIT 1
-  `, [userId, resource, satisfiers.map((s) => s.split(':').slice(1).join(':'))]);
+  `,
+    [userId, resource, satisfiers.map((s) => s.split(':').slice(1).join(':'))]
+  );
 
   if (override.rows.length) {
     return override.rows[0].granted;
@@ -131,7 +137,8 @@ async function canManageUser(requesterId: number, targetUserId: number, requeste
   if (requesterId === targetUserId) return true;
 
   // Walk up the reporting chain — is requester an ancestor of target?
-  const { rows } = await pool.query(`
+  const { rows } = await pool.query(
+    `
     WITH RECURSIVE hierarchy AS (
       SELECT id, manager_id, 0 AS depth FROM users WHERE id = $1
       UNION ALL
@@ -141,13 +148,11 @@ async function canManageUser(requesterId: number, targetUserId: number, requeste
       WHERE h.depth < 10   -- stops a manager_id cycle (A→B→A) from recursing forever
     )
     SELECT 1 FROM hierarchy WHERE id = $2 LIMIT 1
-  `, [targetUserId, requesterId]);
+  `,
+    [targetUserId, requesterId]
+  );
 
   return rows.length > 0;
 }
 
-export {
-  requirePermission,
-  canAccess,
-  canManageUser,
-};
+export { requirePermission, canAccess, canManageUser };

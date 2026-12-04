@@ -50,6 +50,39 @@ const CAN_MANAGE_KB: readonly Role[] = ['admin', 'manager', 'specialist'];
 // Roles that can convert a ticket to a KB article
 const CAN_CONVERT_KB: readonly Role[] = ['admin', 'manager', 'agent', 'specialist'];
 
+// Dispatch lifecycle states (ticket_dispatch.state)
+const DISPATCH_STATES = [
+  'scheduled',
+  'en_route',
+  'on_site',
+  'work_complete',
+  'closed',
+  'cancelled',
+];
+
+// Roles that can dispatch a technician to a ticket
+const CAN_DISPATCH: readonly Role[] = ['admin', 'manager', 'agent'];
+
+// Roles that can perform field work (depart / arrive / close-out)
+const CAN_FIELD_WORK: readonly Role[] = ['technician', 'agent', 'specialist'];
+
+// How far back (hours) to look for a technician's previous stop when chaining travel
+const DISPATCH_LOOKBACK_HOURS = 16;
+
+// GPS stamps with worse accuracy (metres) than this are flagged unverified
+const GPS_ACCURACY_LIMIT_M = 200;
+
+// Closing-call uploads: per-file size cap (bytes), photos per ticket, signature cap, accepted types
+const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
+const UPLOAD_MAX_PHOTOS = 12;
+const SIGNATURE_MAX_BYTES = 1024 * 1024;
+const UPLOAD_MIME_ALLOWLIST = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+
+// Road distances: retry cap per visit, cache key precision (decimal places), engine timeout
+const ROAD_DISTANCE_MAX_ATTEMPTS = 3;
+const CACHE_COORD_DP = 4;
+const ROUTE_ENGINE_TIMEOUT_MS = 5000;
+
 export {
   SLA_MINUTES,
   ESCALATION_TEAMS,
@@ -64,4 +97,16 @@ export {
   CAN_RESOLVE,
   CAN_MANAGE_KB,
   CAN_CONVERT_KB,
+  DISPATCH_STATES,
+  CAN_DISPATCH,
+  CAN_FIELD_WORK,
+  DISPATCH_LOOKBACK_HOURS,
+  GPS_ACCURACY_LIMIT_M,
+  UPLOAD_MAX_BYTES,
+  UPLOAD_MAX_PHOTOS,
+  SIGNATURE_MAX_BYTES,
+  UPLOAD_MIME_ALLOWLIST,
+  ROAD_DISTANCE_MAX_ATTEMPTS,
+  CACHE_COORD_DP,
+  ROUTE_ENGINE_TIMEOUT_MS,
 };

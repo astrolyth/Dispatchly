@@ -65,6 +65,7 @@ export interface Ticket {
   created_at: string;
   assigned_to_user_id: number | null;
   assignment_status: string;
+  requires_onsite: boolean;
 }
 
 export interface TicketList {
@@ -105,6 +106,39 @@ export interface TicketDetail extends Ticket {
   comments: TicketComment[];
   escalations: Escalation[];
   kbArticle: KbArticle | null;
+}
+
+/** GET /api/tickets/:id/dispatch. Requesters get only the state, times and technician name. */
+export interface Dispatch {
+  state: string;
+  technician_name: string | null;
+  en_route_at: string | null;
+  on_site_at: string | null;
+  work_complete_at: string | null;
+  closed_at: string | null;
+  technician_user_id?: number | null;
+  travel_km?: string | null;
+  travel_minutes?: number | null;
+  travel_method?: string | null;
+  prev_ticket_id?: number | null;
+  chain_km?: string | null;
+  distance_verified?: boolean;
+  work_performed?: string | null;
+  root_cause?: string | null;
+  recommendations?: string | null;
+  follow_up_required?: boolean;
+  follow_up_notes?: string | null;
+  customer_name?: string | null;
+  customer_signed_at?: string | null;
+  parts?: {
+    id: number;
+    part_name: string;
+    part_number: string | null;
+    quantity: string;
+    unit: string;
+    notes: string | null;
+  }[];
+  attachments?: { id: number; kind: string; mime: string; caption: string | null }[];
 }
 
 /** Minimal ticket shape embedded in problems / changes / KB / dashboard. */

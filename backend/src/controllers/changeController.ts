@@ -27,9 +27,15 @@ async function getChanges(_req: Req, res: Response, next: NextFunction) {
 async function createChange(req: Req, res: Response, next: NextFunction) {
   try {
     const {
-      title, description, type = 'Normal', risk_level = 'Medium',
-      implementation_plan, rollback_plan, affected_systems,
-      maintenance_window_start, maintenance_window_end,
+      title,
+      description,
+      type = 'Normal',
+      risk_level = 'Medium',
+      implementation_plan,
+      rollback_plan,
+      affected_systems,
+      maintenance_window_start,
+      maintenance_window_end,
     } = req.body;
 
     if (!title || !description) {
@@ -45,9 +51,15 @@ async function createChange(req: Req, res: Response, next: NextFunction) {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
        RETURNING *`,
       [
-        title, description, type, risk_level,
-        implementation_plan || null, rollback_plan || null, affected_systems || null,
-        maintenance_window_start || null, maintenance_window_end || null,
+        title,
+        description,
+        type,
+        risk_level,
+        implementation_plan || null,
+        rollback_plan || null,
+        affected_systems || null,
+        maintenance_window_start || null,
+        maintenance_window_end || null,
         authed(req).userId,
       ]
     );
@@ -117,7 +129,10 @@ async function updateChange(req: Req, res: Response, next: NextFunction) {
     // Status transition
     if (req.body.status !== undefined) {
       if (req.body.status === current.status) return res.json({ change: current });
-      if (typeof req.body.status !== 'string' || !(NEXT_STATUS[current.status] || []).includes(req.body.status)) {
+      if (
+        typeof req.body.status !== 'string' ||
+        !(NEXT_STATUS[current.status] || []).includes(req.body.status)
+      ) {
         return res
           .status(409)
           .json({ error: `Cannot move a change from ${current.status} to ${req.body.status}` });
@@ -139,8 +154,15 @@ async function updateChange(req: Req, res: Response, next: NextFunction) {
     }
 
     const ALLOWED = [
-      'title', 'description', 'type', 'risk_level', 'implementation_plan',
-      'rollback_plan', 'affected_systems', 'maintenance_window_start', 'maintenance_window_end',
+      'title',
+      'description',
+      'type',
+      'risk_level',
+      'implementation_plan',
+      'rollback_plan',
+      'affected_systems',
+      'maintenance_window_start',
+      'maintenance_window_end',
     ];
     const sets = [];
     const values = [];
@@ -334,6 +356,12 @@ async function linkChangeTickets(req: Req, res: Response, next: NextFunction) {
 }
 
 export {
-  getChanges, createChange, getChange, updateChange,
-  submitChange, approveChange, rejectChange, linkChangeTickets,
+  getChanges,
+  createChange,
+  getChange,
+  updateChange,
+  submitChange,
+  approveChange,
+  rejectChange,
+  linkChangeTickets,
 };

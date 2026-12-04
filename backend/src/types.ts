@@ -91,6 +91,7 @@ export interface TicketRow {
   email_from: string | null;
   catalog_item_id: number | null;
   assignment_status: string;
+  requires_onsite: boolean;
 }
 
 export interface BusinessHoursConfigRow {
@@ -166,4 +167,50 @@ export interface ChangeRequestRow {
   maintenance_window_end: Date | null;
   created_at: Date;
   updated_at: Date;
+}
+
+/** NUMERIC columns arrive from pg as strings. */
+export interface DispatchRow {
+  id: number;
+  ticket_id: number;
+  state: string;
+  technician_user_id: number | null;
+  scheduled_for: Date | null;
+  dispatched_at: Date;
+  dispatched_by_user_id: number | null;
+  en_route_at: Date | null;
+  on_site_at: Date | null;
+  work_complete_at: Date | null;
+  closed_at: Date | null;
+  travel_km: string | null;
+  travel_minutes: number | null;
+  travel_method: string | null;
+  travel_route_minutes: number | null;
+  prev_ticket_id: number | null;
+  chain_km: string | null;
+  chain_method: string | null;
+  chain_straight_km: string | null;
+  straight_km: string | null;
+  distance_verified: boolean;
+  road_distance_attempts: number;
+  road_distance_tried_at: Date | null;
+  work_performed: string | null;
+  root_cause: string | null;
+  recommendations: string | null;
+  follow_up_required: boolean;
+  follow_up_notes: string | null;
+  customer_name: string | null;
+  customer_signed_at: Date | null;
+  closeout_by_user_id: number | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface StampRow {
+  ticket_id: number;
+  user_id: number;
+  kind: string;
+  lat: number;
+  lng: number;
+  captured_at: Date;
 }

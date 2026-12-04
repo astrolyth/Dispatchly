@@ -5,7 +5,8 @@ import { ROLES } from '../config/constants.ts';
 import { updateAgentStatus } from '../services/scheduleManager.ts';
 import { authed, isRole, type Handler } from '../types.ts';
 
-const SAFE_FIELDS = 'id, email, name, role, department, is_active, availability_status, skills, created_at, updated_at';
+const SAFE_FIELDS =
+  'id, email, name, role, department, is_active, availability_status, skills, created_at, updated_at';
 
 /**
  * True when removing admin rights from userId would leave no active admin.
@@ -16,7 +17,7 @@ async function isLastActiveAdmin(userId: string) {
   const {
     rows: [target],
   } = await pool.query('SELECT role, is_active FROM users WHERE id = $1', [userId]);
-  if (!target || target.role !== 'admin' || !target.is_active) return false;
+  if (target?.role !== 'admin' || !target.is_active) return false;
   const {
     rows: [{ others }],
   } = await pool.query(
@@ -58,7 +59,13 @@ const getUser: Handler = async (req, res, next) => {
 const createUser: Handler = async (req, res, next) => {
   try {
     // JSON body: email/password/name are used as strings once present, as before.
-    const { email, password, name, role = 'client', department } = req.body as {
+    const {
+      email,
+      password,
+      name,
+      role = 'client',
+      department,
+    } = req.body as {
       email?: string;
       password?: string;
       name?: string;
@@ -204,7 +211,9 @@ const updateAvailability: Handler = async (req, res, next) => {
     const { availability_status } = req.body;
     const VALID = ['available', 'on_call', 'offline', 'busy'];
     if (typeof availability_status !== 'string' || !VALID.includes(availability_status)) {
-      return res.status(400).json({ error: `availability_status must be one of: ${VALID.join(', ')}` });
+      return res
+        .status(400)
+        .json({ error: `availability_status must be one of: ${VALID.join(', ')}` });
     }
     // Go through the status engine so current_status (used by routing) and the log stay in sync
     await updateAgentStatus(
@@ -247,6 +256,12 @@ const updateSkills: Handler = async (req, res, next) => {
 };
 
 export {
-  getUsers, getUser, createUser, updateUser, deactivateUser,
-  getStaff, updateAvailability, updateSkills,
+  getUsers,
+  getUser,
+  createUser,
+  updateUser,
+  deactivateUser,
+  getStaff,
+  updateAvailability,
+  updateSkills,
 };

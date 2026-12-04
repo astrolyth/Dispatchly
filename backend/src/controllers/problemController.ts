@@ -87,7 +87,15 @@ async function getProblem(req: Req, res: Response, next: NextFunction) {
 
 async function updateProblem(req: Req, res: Response, next: NextFunction) {
   try {
-    const ALLOWED = ['title', 'description', 'status', 'root_cause', 'workaround', 'resolution', 'assigned_to_user_id'];
+    const ALLOWED = [
+      'title',
+      'description',
+      'status',
+      'root_cause',
+      'workaround',
+      'resolution',
+      'assigned_to_user_id',
+    ];
     const sets = [];
     const values = [];
 
@@ -146,10 +154,10 @@ async function linkTickets(req: Req, res: Response, next: NextFunction) {
 
 async function unlinkTicket(req: Req, res: Response, next: NextFunction) {
   try {
-    await pool.query(
-      'DELETE FROM problem_tickets WHERE problem_id = $1 AND ticket_id = $2',
-      [req.params.id, req.params.ticketId]
-    );
+    await pool.query('DELETE FROM problem_tickets WHERE problem_id = $1 AND ticket_id = $2', [
+      req.params.id,
+      req.params.ticketId,
+    ]);
     res.json({ ok: true });
   } catch (err) {
     next(err);
@@ -177,7 +185,8 @@ async function resolveProblem(req: Req, res: Response, next: NextFunction) {
       );
       if (!updated) return null;
 
-      const resolveMsg = `Auto-resolved: linked Problem #${updated.id} was resolved. ${resolution ? `Resolution: ${resolution}` : ''}`.trim();
+      const resolveMsg =
+        `Auto-resolved: linked Problem #${updated.id} was resolved. ${resolution ? `Resolution: ${resolution}` : ''}`.trim();
       const { rows: tickets } = await client.query(
         `UPDATE tickets t
            SET status = 'Resolved', resolution_notes = $1, resolved_at = NOW(), updated_at = NOW()
@@ -204,7 +213,9 @@ async function resolveProblem(req: Req, res: Response, next: NextFunction) {
     });
 
     if (!result) {
-      const { rowCount } = await pool.query('SELECT 1 FROM problems WHERE id = $1', [req.params.id]);
+      const { rowCount } = await pool.query('SELECT 1 FROM problems WHERE id = $1', [
+        req.params.id,
+      ]);
       return rowCount
         ? res.status(400).json({ error: 'Problem is already resolved' })
         : res.status(404).json({ error: 'Problem not found' });

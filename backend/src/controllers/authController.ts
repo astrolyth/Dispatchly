@@ -88,7 +88,7 @@ const login: Handler = async (req, res, next) => {
 
 // ─── POST /api/auth/logout ────────────────────────────────────────────────────
 
-const logout: Handler = (req, res) => {
+const logout: Handler = (_req, res) => {
   res.clearCookie(COOKIE_NAME, { path: '/' });
   res.json({ message: 'Logged out successfully' });
 };

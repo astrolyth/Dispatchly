@@ -1,5 +1,7 @@
 import express from 'express';
 const router = express.Router();
+guardIdParams(router);
+import { guardIdParams } from '../middleware/idParams.ts';
 import { validate } from '../middleware/validate.ts';
 import { requireAuth, requireRole } from '../middleware/auth.ts';
 import {

@@ -20,6 +20,7 @@ import changeRoutes       from './routes/changes.ts';
 import departmentRoutes   from './routes/departments.ts';
 import skillRoutes        from './routes/skills.ts';
 import agentStatusRoutes  from './routes/agentStatus.ts';
+import dispatchRoutes     from './routes/dispatch.ts';
 
 function createApp() {
   const app = express();
@@ -32,7 +33,11 @@ function createApp() {
       credentials: true,
     })
   );
-  app.use(express.json());
+  // The closeout route parses its own larger body (signature data URL); every other path keeps the default.
+  const jsonParser = express.json();
+  app.use((req, res, next) =>
+    /\/dispatch\/closeout\/?$/i.test(req.path) ? next() : jsonParser(req, res, next)
+  );
   app.use(cookieParser());
 
   // ─── Routes ───────────────────────────────────────────────────────────────────
@@ -60,6 +65,7 @@ function createApp() {
   app.use('/api/departments',   departmentRoutes);
   app.use('/api/skills',        skillRoutes);
   app.use('/api/agent-status',  agentStatusRoutes);
+  app.use('/api/dispatch',      dispatchRoutes);
 
   // ─── Built frontend (SPA) ─────────────────────────────────────────────────────
 

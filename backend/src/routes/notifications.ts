@@ -1,3 +1,4 @@
+import { guardIdParams } from '../middleware/idParams.ts';
 import { Router } from 'express';
 import { requireAuth } from '../middleware/auth.ts';
 import {
@@ -7,6 +8,7 @@ import {
 } from '../controllers/notificationController.ts';
 
 const router = Router();
+guardIdParams(router);
 router.use(requireAuth);
 
 router.get('/', getNotifications);
