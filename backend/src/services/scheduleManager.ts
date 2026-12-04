@@ -172,11 +172,16 @@ async function runScheduleCheck() {
   // ── 2. On-call schedule transitions ─────────────────────────────────────────
   // Starting on-call slots (started within the last minute)
   const { rows: startingOncall } = await pool.query<{ user_id: number; current_status: string }>(`
-    SELECT s.user_id, u.current_status
+    SELECT DISTINCT s.user_id, u.current_status
     FROM oncall_schedules s
     JOIN users u ON u.id = s.user_id
-    WHERE s.start_time <= NOW()
-      AND s.start_time > NOW() - INTERVAL '1 minute'
+    WHERE s.start_time <= NOW() AND s.end_time > NOW()
+      -- State, not a 1-minute window: a missed tick (restart, slow run) still starts the slot,
+      -- and a status someone picked by hand after the slot began is left alone.
+      AND NOT EXISTS (
+        SELECT 1 FROM agent_status_log l
+        WHERE l.user_id = s.user_id AND l.started_at >= s.start_time AND NOT l.is_automatic
+      )
       AND u.current_status != 'on_call'
       AND u.is_active = TRUE
   `);
@@ -193,13 +198,17 @@ async function runScheduleCheck() {
 
   // Ending on-call slots
   const { rows: endingOncall } = await pool.query<{ user_id: number; current_status: string }>(`
-    SELECT s.user_id, u.current_status
+    SELECT DISTINCT s.user_id, u.current_status
     FROM oncall_schedules s
     JOIN users u ON u.id = s.user_id
     WHERE s.end_time <= NOW()
-      AND s.end_time > NOW() - INTERVAL '1 minute'
+      AND COALESCE(u.current_status_since, '-infinity') < s.end_time -- on call since before this slot ended
       AND u.current_status = 'on_call'
       AND u.is_active = TRUE
+      AND NOT EXISTS (
+        SELECT 1 FROM oncall_schedules o
+        WHERE o.user_id = s.user_id AND o.start_time <= NOW() AND o.end_time > NOW()
+      )
   `);
 
   for (const row of endingOncall) {

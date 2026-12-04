@@ -438,6 +438,11 @@ const updateTicket: Handler = async (req, res, next) => {
         values.push(req.body[key]);
       }
     });
+    // The SLA target follows the priority; an unknown priority is rejected by the column CHECK.
+    if (req.body.priority !== undefined && ALLOWED.includes('priority')) {
+      sets.push(`sla_minutes = $${values.length + 1}`);
+      values.push(SLA_MINUTES[req.body.priority as TicketPriority] ?? SLA_MINUTES.P3);
+    }
 
     if (sets.length === 0) {
       return res.status(400).json({ error: 'No valid fields to update' });

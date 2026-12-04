@@ -47,6 +47,7 @@ async function pollOnce() {
     }
 
     let created = 0;
+    const handled: number[] = [];
     for await (const msg of client.fetch(messages, { source: true })) {
       if (!msg.source) continue; // requested with { source: true }, so always present
       const parsed = await simpleParser(msg.source);
@@ -56,12 +57,11 @@ async function pollOnce() {
         text: parsed.text ?? parsed.html ?? '',
         messageId: parsed.messageId,
       });
-      if (ticket) {
-        created++;
-        // Mark as seen so we don't re-process
-        await client.messageFlagsAdd(msg.seq, ['\\Seen']);
-      }
+      if (ticket) created++;
+      handled.push(msg.seq); // new or duplicate: either way it is done
     }
+    // After the loop: imapflow runs one command at a time, so flagging inside fetch() deadlocks.
+    if (handled.length) await client.messageFlagsAdd(handled, ['\\Seen']);
 
     if (created > 0) {
       console.log(`[EmailPoller] Created ${created} ticket(s) from email`);
