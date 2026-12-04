@@ -476,3 +476,18 @@ export interface ActionResult {
   error?: string;
   intent?: FormDataEntryValue | null;
 }
+
+// One audit_events row (GET /api/tickets/:id/history, GET /api/audit)
+export interface AuditEvent {
+  id: number;
+  entity_type: string;
+  entity_id: number | null;
+  action: string;
+  field: string | null;
+  old_value: string | null;
+  new_value: string | null;
+  actor_user_id: number | null;
+  actor_name: string;
+  ip?: string | null;
+  created_at: string;
+}

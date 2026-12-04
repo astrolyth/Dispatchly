@@ -20,6 +20,7 @@ import {
 import type {
   ActionResult,
   ApiError,
+  AuditEvent,
   Dispatch,
   LinkedProblem,
   TicketDetail,
@@ -36,17 +37,19 @@ export async function ticketDetailLoader({ params }: LoaderFunctionArgs): Promis
     linkedProblems: LinkedProblem[];
     staff: User[];
     dispatch: Dispatch | null;
+    history: AuditEvent[];
   }
 > {
   const res = await fetch(`/api/tickets/${params.id}`, { credentials: 'include' });
   if (!res.ok) throw new Response('Ticket not found', { status: res.status });
   const ticket: TicketDetail = await res.json();
 
-  const [timeRes, problemsRes, staffRes, dispatchRes] = await Promise.all([
+  const [timeRes, problemsRes, staffRes, dispatchRes, historyRes] = await Promise.all([
     fetch(`/api/tickets/${params.id}/time`, { credentials: 'include' }),
     fetch(`/api/tickets/${params.id}/problems`, { credentials: 'include' }),
     fetch('/api/users/staff', { credentials: 'include' }),
     fetch(`/api/tickets/${params.id}/dispatch`, { credentials: 'include' }),
+    fetch(`/api/tickets/${params.id}/history`, { credentials: 'include' }),
   ]);
 
   const timeData: { entries: TimeEntry[]; totalMinutes: number } = timeRes.ok
@@ -58,6 +61,7 @@ export async function ticketDetailLoader({ params }: LoaderFunctionArgs): Promis
   const staffData: User[] = staffRes.ok ? await staffRes.json() : [];
   // 404 = no dispatch record, which is the normal case
   const dispatch: Dispatch | null = dispatchRes.ok ? await dispatchRes.json() : null;
+  const history: AuditEvent[] = historyRes.ok ? (await historyRes.json()).events : [];
 
   return {
     ...ticket,
@@ -66,6 +70,7 @@ export async function ticketDetailLoader({ params }: LoaderFunctionArgs): Promis
     linkedProblems: problemsData.problems,
     staff: staffData,
     dispatch,
+    history,
   };
 }
 
@@ -864,6 +869,73 @@ function DispatchPanel({
 
 // ─── Main page ────────────────────────────────────────────────────────────────
 
+// ─── History (audit trail) ───────────────────────────────────────────────────
+
+const FIELD_LABELS: Record<string, string> = {
+  status: 'status',
+  priority: 'priority',
+  category: 'category',
+  title: 'title',
+  assigned_to_user_id: 'assignee',
+  assignment_status: 'assignment',
+  kb_article_id: 'KB article',
+  description: 'description',
+  resolution_notes: 'resolution notes',
+};
+
+function describeEvent(e: AuditEvent, staff: User[]) {
+  // Assignee ids read as names; requesters get no staff list, so they see a neutral word.
+  const show = (v: string | null) =>
+    e.field === 'assigned_to_user_id' && v
+      ? (staff.find((u) => String(u.id) === v)?.name ?? 'a team member')
+      : v;
+  switch (e.action) {
+    case 'created':
+      return 'created the ticket';
+    case 'commented':
+      return e.new_value === 'internal' ? 'added an internal note' : 'replied';
+    case 'escalated':
+      return 'escalated the ticket';
+    case 'approved':
+      return 'approved the request';
+    case 'rejected':
+      return 'rejected the request';
+    case 'auto_closed':
+      return 'closed the ticket automatically';
+    case 'updated': {
+      const label = FIELD_LABELS[e.field ?? ''] ?? e.field ?? 'a field';
+      const [from, to] = [show(e.old_value), show(e.new_value)];
+      if (from === null && to === null) return `edited the ${label}`; // long text: name only
+      if (from === null) return `set ${label} to ${to}`;
+      if (to === null) return `cleared ${label}`;
+      return `changed ${label} from ${from} to ${to}`;
+    }
+    default:
+      return e.action.replaceAll('_', ' ');
+  }
+}
+
+function HistoryCard({ events, staff }: { events: AuditEvent[]; staff: User[] }) {
+  if (events.length === 0) return null;
+  return (
+    <div className="card p-5">
+      <h3 className="text-sm font-semibold text-gray-700 mb-4">
+        History <span className="text-gray-400 font-normal ml-1">({events.length})</span>
+      </h3>
+      <ol className="space-y-2">
+        {events.map((e) => (
+          <li key={e.id} className="text-sm text-gray-600">
+            <span className="font-medium text-gray-700">{e.actor_name}</span> {describeEvent(e, staff)}
+            <span className="text-xs text-gray-400 ml-2" title={format(new Date(e.created_at), 'PPpp')}>
+              {formatDistanceToNow(new Date(e.created_at), { addSuffix: true })}
+            </span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
 export function TicketDetailPage() {
   const {
     timeEntries = [],
@@ -871,6 +943,7 @@ export function TicketDetailPage() {
     linkedProblems = [],
     staff = [],
     dispatch = null,
+    history = [],
     ...ticket
   } = useLoaderData<typeof ticketDetailLoader>();
   const closeFetcher = useFetcher<typeof ticketDetailAction>();
@@ -1105,6 +1178,8 @@ export function TicketDetailPage() {
               </button>
             </commentFetcher.Form>
           </div>
+
+          <HistoryCard events={history} staff={staff} />
         </div>
 
         {/* ── Right: details sidebar ── */}

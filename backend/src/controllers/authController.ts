@@ -4,6 +4,7 @@ import pool from '../db/pool.ts';
 import { JWT_SECRET, JWT_EXPIRES_IN, COOKIE_NAME } from '../middleware/auth.ts';
 import type { CookieOptions } from 'express';
 import type { Handler } from '../types.ts';
+import { recordAudit } from '../services/audit.ts';
 
 // Read at call time so env changes (tests, late dotenv) take effect without reloading the module.
 const cookieOptions = (): CookieOptions => ({
@@ -66,9 +67,18 @@ const login: Handler = async (req, res, next) => {
     const valid = user && (await bcrypt.compare(password, user.password_hash));
     if (!valid) {
       recordFailure(req.ip);
+      // Never the attempted email: entity_id is null for unknown accounts.
+      await recordAudit(pool, {
+        entityType: 'user',
+        entityId: user?.id ?? null,
+        action: 'login_failed',
+        actor: { userId: user?.id ?? null, name: user?.name ?? 'Unknown' },
+        ip: req.ip,
+      });
       return res.status(401).json({ error: 'Invalid email or password' });
     }
     failures.delete(req.ip);
+    await recordAudit(pool, { entityType: 'user', entityId: user.id, action: 'login', actor: { userId: user.id, name: user.name }, ip: req.ip });
 
     const payload = {
       userId: user.id,

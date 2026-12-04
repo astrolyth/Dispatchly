@@ -23,6 +23,7 @@ import {
   upload,
 } from '../controllers/closeoutController.ts';
 import { getApproval, approveTicket, rejectTicket } from '../controllers/approvalController.ts';
+import { getTicketHistory } from '../controllers/auditController.ts';
 import { getTimeEntries, logTime } from '../controllers/timeController.ts';
 import { getTicketProblems } from '../controllers/problemController.ts';
 import {
@@ -123,6 +124,9 @@ router.post('/:id/decline', requireRole('technician', 'agent', 'specialist'), de
 
 // Approval workflow (managers and admins only)
 router.get('/:id/approval', requireTicketAccess, getApproval);
+
+// Field and event history (requesters get a filtered view)
+router.get('/:id/history', requireTicketAccess, getTicketHistory);
 router.post('/:id/approve', requireRole('admin', 'manager'), approveTicket);
 router.post('/:id/reject', requireRole('admin', 'manager'), rejectTicket);
 

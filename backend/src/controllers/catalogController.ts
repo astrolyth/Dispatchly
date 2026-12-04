@@ -1,6 +1,7 @@
 import pool from '../db/pool.ts';
 import { managerIds } from '../services/notifier.ts';
 import { withTransaction } from '../db/tx.ts';
+import { recordAudit } from '../services/audit.ts';
 import { SLA_MINUTES, REQUESTER_ROLES } from '../config/constants.ts';
 import type { Response } from 'express';
 import { authed, type CatalogItemRow, type Req, type TicketPriority } from '../types.ts';
@@ -107,6 +108,12 @@ async function submitCatalogItem(req: Req, res: Response) {
       ]
     );
 
+    await recordAudit(client, {
+      entityType: 'ticket',
+      entityId: t.id,
+      action: 'created',
+      actor: { userId: authed(req).userId, name: authed(req).name },
+    });
     if (item.requires_approval) {
       await client.query(`INSERT INTO approvals (ticket_id) VALUES ($1)`, [t.id]);
     }

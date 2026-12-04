@@ -1,5 +1,6 @@
 import pool from '../db/pool.ts';
 import { withTransaction } from '../db/tx.ts';
+import { recordAudit } from '../services/audit.ts';
 import type { Response } from 'express';
 import { authed, type Req, type TicketRow } from '../types.ts';
 
@@ -44,6 +45,13 @@ async function decide(req: Req, res: Response, { approvalStatus, ticketSql, tick
        WHERE ticket_id = $4`,
       [approvalStatus, authed(req).userId, comment || null, t.id]
     );
+    await recordAudit(client, {
+      entityType: 'ticket',
+      entityId: t.id,
+      action: approvalStatus,
+      actor: { userId: authed(req).userId, name: authed(req).name },
+      changes: [{ field: 'status', old: 'Pending Approval', new: t.status }],
+    });
 
     if (t.created_by_user_id) {
       await client.query(

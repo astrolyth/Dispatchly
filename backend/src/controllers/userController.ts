@@ -4,6 +4,7 @@ import { ROLES } from '../config/constants.ts';
 
 import { updateAgentStatus } from '../services/scheduleManager.ts';
 import { authed, isRole, type Handler } from '../types.ts';
+import { diffFields, recordAudit } from '../services/audit.ts';
 
 const SAFE_FIELDS =
   'id, email, name, role, department, is_active, availability_status, skills, created_at, updated_at';
@@ -93,6 +94,13 @@ const createUser: Handler = async (req, res, next) => {
        RETURNING ${SAFE_FIELDS}`,
       [email.trim().toLowerCase(), hash, name.trim(), role, department || null]
     );
+    await recordAudit(pool, {
+      entityType: 'user',
+      entityId: user.id,
+      action: 'user_created',
+      actor: { userId: authed(req).userId, name: authed(req).name },
+      changes: [{ field: 'role', old: null, new: role }],
+    });
 
     res.status(201).json(user);
   } catch (err) {
@@ -138,6 +146,10 @@ const updateUser: Handler = async (req, res, next) => {
       return res.status(400).json({ error: 'Cannot remove the last active admin account' });
     }
 
+    const {
+      rows: [before],
+    } = await pool.query('SELECT name, role, department, is_active FROM users WHERE id = $1', [req.params.id]);
+
     sets.push(`updated_at = $${values.length + 1}`);
     values.push(new Date());
     values.push(req.params.id);
@@ -152,6 +164,17 @@ const updateUser: Handler = async (req, res, next) => {
     );
 
     if (!user) return res.status(404).json({ error: 'User not found' });
+    // A password change is recorded by name only, never the hash.
+    const changes = [...diffFields(before, user, ALLOWED), ...(password ? [{ field: 'password', old: null, new: null }] : [])];
+    if (changes.length) {
+      await recordAudit(pool, {
+        entityType: 'user',
+        entityId: user.id,
+        action: 'user_updated',
+        actor: { userId: authed(req).userId, name: authed(req).name },
+        changes,
+      });
+    }
     res.json(user);
   } catch (err) {
     next(err);
@@ -180,6 +203,13 @@ const deactivateUser: Handler = async (req, res, next) => {
     );
 
     if (!user) return res.status(404).json({ error: 'User not found' });
+    await recordAudit(pool, {
+      entityType: 'user',
+      entityId: user.id,
+      action: 'user_deactivated',
+      actor: { userId: authed(req).userId, name: authed(req).name },
+      changes: [{ field: 'is_active', old: 'true', new: 'false' }],
+    });
     res.json(user);
   } catch (err) {
     next(err);

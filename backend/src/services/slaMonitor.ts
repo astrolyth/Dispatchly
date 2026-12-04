@@ -16,6 +16,7 @@ import { computeSla, computeTicketSla, setBusinessHoursConfig } from '../utils/s
 import { managerIds, notify, notifyMany, shortTitle } from './notifier.ts';
 import { ESCALATION_TEAMS } from '../config/constants.ts';
 import { backfillRoadDistances } from './roadBackfill.ts';
+import { recordAudit } from './audit.ts';
 import type {
   BusinessHoursConfigRow,
   SlaDefinitionRow,
@@ -122,6 +123,14 @@ async function checkPrimarySlas(managerIds: number[]) {
              VALUES ($1, 'Auto-escalated: SLA breached', $2, 'System (SLA breach)')`,
             [ticket.id, (ticket.category && ESCALATION_TEAMS[ticket.category]) || 'Tier 2 Support']
           );
+
+          await recordAudit(pool, {
+            entityType: 'ticket',
+            entityId: ticket.id,
+            action: 'escalated',
+            actor: { name: 'System (SLA breach)' },
+            changes: [{ field: 'status', old: ticket.status, new: 'Escalated' }],
+          });
 
           const escMsg = `🚨 Auto-escalated: "${title}" exceeded SLA and was escalated automatically.`;
           const recipients = new Set(managerIds);

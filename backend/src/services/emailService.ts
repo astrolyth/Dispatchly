@@ -7,6 +7,7 @@ import { SLA_MINUTES } from '../config/constants.ts';
 import type { TicketRow } from '../types.ts';
 import { spawnTicketSlas } from '../controllers/ticketController.ts';
 import { autoAssign } from './skillsRouter.ts';
+import { recordAudit } from './audit.ts';
 
 interface InboundEmail {
   from?: string;
@@ -87,6 +88,7 @@ async function createTicketFromEmail({
     ]
   );
 
+  await recordAudit(pool, { entityType: 'ticket', entityId: ticket.id, action: 'created', actor: { name: 'System (email)' } });
   // Same follow-up as POST /api/tickets: SLA definitions and skills-based assignment (both non-fatal).
   await spawnTicketSlas(ticket.id, ticket.priority, ticket.category);
   await autoAssign(ticket).catch((err) => console.error('[emailService] autoAssign:', err.message));

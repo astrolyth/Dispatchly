@@ -34,6 +34,7 @@ import AgentStatusPage, { agentStatusLoader } from './pages/AgentStatusPage';
 import SkillsPage, { skillsLoader } from './pages/SkillsPage';
 import SchedulesPage, { schedulesLoader } from './pages/SchedulesPage';
 import SlaSettingsPage, { slaSettingsAction, slaSettingsLoader } from './pages/SlaSettingsPage';
+import AuditLogPage, { auditLogLoader } from './pages/AuditLogPage';
 
 /**
  * Root loader — fetches the current user.
@@ -177,6 +178,9 @@ const router = createBrowserRouter([
         loader: slaSettingsLoader,
         action: slaSettingsAction,
       },
+
+      // Admin-only: audit log
+      { path: 'admin/audit', element: <AuditLogPage />, loader: auditLogLoader },
     ],
   },
 ]);

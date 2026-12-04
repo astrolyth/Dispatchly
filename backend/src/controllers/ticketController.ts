@@ -12,6 +12,7 @@ import {
   formFlag,
 } from '../utils/ticketAccess.ts';
 import { withTransaction } from '../db/tx.ts';
+import { diffFields, recordAudit } from '../services/audit.ts';
 import { authed, type Body, type Handler, type TicketPriority, type TicketRow } from '../types.ts';
 
 /**
@@ -376,6 +377,8 @@ const createTicket: Handler = async (req, res, next) => {
         .catch(() => {});
     }
 
+    await recordAudit(pool, { entityType: 'ticket', entityId: ticket.id, action: 'created', actor: { userId, name: userName } });
+
     res.status(201).json(enrich(ticket));
   } catch (err) {
     next(err);
@@ -385,6 +388,9 @@ const createTicket: Handler = async (req, res, next) => {
 /**
  * PATCH /api/tickets/:id
  */
+// Ticket fields whose old and new values go into the audit log.
+const AUDITED_FIELDS = ['status', 'priority', 'category', 'title', 'assigned_to_user_id', 'kb_article_id'];
+
 const updateTicket: Handler = async (req, res, next) => {
   try {
     const { role, userId: actorId } = authed(req);
@@ -470,6 +476,15 @@ const updateTicket: Handler = async (req, res, next) => {
       ]);
       // Update local copy so notification logic below sees correct state
       ticket.assignment_status = newStatus;
+    }
+
+    // Long text fields are recorded by name only, so the log never copies their content.
+    const changes = [
+      ...diffFields(oldTicket, ticket, AUDITED_FIELDS),
+      ...diffFields(oldTicket, ticket, ['description', 'resolution_notes']).map((c) => ({ ...c, old: null, new: null })),
+    ];
+    if (changes.length) {
+      await recordAudit(pool, { entityType: 'ticket', entityId: ticket.id, action: 'updated', actor: { userId: actorId, name: authed(req).name }, changes });
     }
 
     // ── Notifications ───────────────────────────────────────────────────────
@@ -558,6 +573,13 @@ const escalateTicket: Handler = async (req, res, next) => {
          WHERE id = $1 RETURNING *`,
         [ticket.id]
       );
+      await recordAudit(client, {
+        entityType: 'ticket',
+        entityId: ticket.id,
+        action: 'escalated',
+        actor: { userId: authed(req).userId, name: authed(req).name },
+        changes: [{ field: 'status', old: ticket.status, new: 'Escalated' }],
+      });
       return { escalation: esc, updated: t };
     });
 
@@ -621,6 +643,13 @@ const addComment: Handler = async (req, res, next) => {
           )
         : Promise.resolve(),
     ]);
+    await recordAudit(pool, {
+      entityType: 'ticket',
+      entityId: ticket.id,
+      action: 'commented',
+      actor: { userId, name: userName },
+      changes: [{ field: 'comment', old: null, new: internal ? 'internal' : 'public' }],
+    });
 
     // ── Notifications ───────────────────────────────────────────────────────
     const short = shortTitle(ticket.title);
@@ -717,6 +746,13 @@ const convertToKb: Handler = async (req, res, next) => {
         'UPDATE tickets SET kb_article_id = $1, updated_at = NOW() WHERE id = $2',
         [a.id, ticket.id]
       );
+      await recordAudit(client, {
+        entityType: 'ticket',
+        entityId: ticket.id,
+        action: 'updated',
+        actor: { userId: authed(req).userId, name: authed(req).name },
+        changes: [{ field: 'kb_article_id', old: ticket.kb_article_id == null ? null : String(ticket.kb_article_id), new: String(a.id) }],
+      });
       return a;
     });
 
@@ -747,6 +783,13 @@ const acceptAssignment: Handler = async (req, res, next) => {
       `UPDATE tickets SET assignment_status = 'accepted', updated_at = NOW() WHERE id = $1`,
       [ticket.id]
     );
+    await recordAudit(pool, {
+      entityType: 'ticket',
+      entityId: ticket.id,
+      action: 'updated',
+      actor: { userId, name: actorName },
+      changes: [{ field: 'assignment_status', old: ticket.assignment_status, new: 'accepted' }],
+    });
 
     // Notify admin/manager
     const short = shortTitle(ticket.title);
@@ -800,6 +843,16 @@ const declineAssignment: Handler = async (req, res, next) => {
        WHERE ticket_id = $1 AND technician_user_id = $2`,
       [ticket.id, userId]
     );
+    await recordAudit(pool, {
+      entityType: 'ticket',
+      entityId: ticket.id,
+      action: 'updated',
+      actor: { userId, name: actorName },
+      changes: [
+        { field: 'assigned_to_user_id', old: String(userId), new: null },
+        { field: 'assignment_status', old: ticket.assignment_status, new: 'unassigned' },
+      ],
+    });
 
     // Notify admin/manager
     const short = shortTitle(ticket.title);

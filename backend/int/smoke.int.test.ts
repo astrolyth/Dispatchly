@@ -16,7 +16,7 @@ const GET_ROUTES = [
   '/api/notifications', '/api/catalog', '/api/oncall', '/api/problems', '/api/changes',
   '/api/departments', '/api/departments/teams', '/api/departments/org-chart', '/api/departments/hierarchy',
   '/api/skills', '/api/agent-status/board', '/api/agent-status/summary', '/api/agent-status/schedules',
-  '/api/dispatch', '/api/dispatch/technicians', '/api/dispatch/mileage',
+  '/api/dispatch', '/api/dispatch/technicians', '/api/dispatch/mileage', '/api/audit',
 ];
 
 test('admin can GET every parameterless route without a 5xx', async () => {
