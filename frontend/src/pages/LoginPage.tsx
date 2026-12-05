@@ -1,17 +1,41 @@
+import { useState } from 'react';
 import {
   type ActionFunctionArgs,
   Form,
+  Link,
   redirect,
   useActionData,
+  useNavigate,
   useNavigation,
 } from 'react-router-dom';
+import { MfaEnrol } from '../components/auth/MfaEnrol';
 import type { ApiError } from '../types';
 
-export async function loginAction({ request }: ActionFunctionArgs) {
+// Sign-in is one or two steps: password, then (if enrolled) a code from the authenticator app.
+// A role that must use two-step sign-in but has not enrolled sets it up here before getting a session.
+export async function loginAction({ request }: ActionFunctionArgs): Promise<
+  Response | { error?: string; step?: 'mfa' | 'setup' }
+> {
   const formData = await request.formData();
+  const from = String(formData.get('from') || '/');
+
+  if (formData.get('_step') === 'mfa') {
+    const res = await fetch('/api/auth/mfa/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ code: formData.get('code') }),
+    });
+    if (!res.ok) {
+      const { error }: ApiError = await res.json().catch(() => ({ error: 'Verification failed' }));
+      // An expired step means starting over with the password.
+      return res.status === 401 ? { error } : { step: 'mfa', error };
+    }
+    return redirect(from);
+  }
+
   const email = formData.get('email');
   const password = formData.get('password');
-  const from = String(formData.get('from') || '/');
 
   const res = await fetch('/api/auth/login', {
     method: 'POST',
@@ -24,13 +48,51 @@ export async function loginAction({ request }: ActionFunctionArgs) {
     const { error }: ApiError = await res.json().catch(() => ({ error: 'Login failed' }));
     return { error };
   }
-
+  const body: { mfaRequired?: boolean; mfaSetupRequired?: boolean } = await res.json();
+  if (body.mfaRequired) return { step: 'mfa' };
+  if (body.mfaSetupRequired) return { step: 'setup' };
   return redirect(from);
+}
+
+function CodeStep({ from, error, busy }: { from: string; error?: string; busy: boolean }) {
+  const [recovery, setRecovery] = useState(false);
+  return (
+    <Form method="post" noValidate>
+      <input type="hidden" name="_step" value="mfa" />
+      <input type="hidden" name="from" value={from} />
+      {error && (
+        <div className="mb-4 rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700" role="alert">
+          {error}
+        </div>
+      )}
+      <label htmlFor="code" className="label">
+        {recovery ? 'Recovery code' : 'Code from your authenticator app'}
+      </label>
+      <input
+        key={recovery ? 'recovery' : 'totp'}
+        id="code"
+        name="code"
+        required
+        autoComplete="one-time-code"
+        inputMode={recovery ? 'text' : 'numeric'}
+        maxLength={recovery ? 10 : 6}
+        className="input mb-4"
+      />
+      <button type="submit" disabled={busy} className="btn btn-primary w-full justify-center">
+        {busy ? 'Checking…' : 'Verify'}
+      </button>
+      <button type="button" className="btn-ghost text-xs w-full mt-3" onClick={() => setRecovery(!recovery)}>
+        {recovery ? 'Use the authenticator app instead' : 'Use a recovery code'}
+      </button>
+    </Form>
+  );
 }
 
 export default function LoginPage() {
   const actionData = useActionData<typeof loginAction>();
   const navigation = useNavigation();
+  const navigate = useNavigate();
+  const step = actionData && 'step' in actionData ? actionData.step : undefined;
   const isSubmitting = navigation.state === 'submitting';
 
   // Preserve the redirect destination through the form
@@ -60,6 +122,15 @@ export default function LoginPage() {
         </div>
 
         <div className="card p-6">
+          {step === 'setup' ? (
+            <>
+              <h2 className="text-sm font-semibold text-gray-700 mb-3">Set up two-step sign-in</h2>
+              <p className="text-xs text-gray-500 mb-4">Your role requires it before you can continue.</p>
+              <MfaEnrol onDone={() => navigate(from)} />
+            </>
+          ) : step === 'mfa' ? (
+            <CodeStep from={from} error={actionData?.error} busy={isSubmitting} />
+          ) : (
           <Form method="post" noValidate>
             <input type="hidden" name="from" value={from} />
 
@@ -106,7 +177,13 @@ export default function LoginPage() {
             >
               {isSubmitting ? 'Signing in…' : 'Sign in'}
             </button>
+            <p className="text-center text-sm mt-4">
+              <Link to="/reset-password" className="text-blue-600 hover:underline">
+                Forgot password?
+              </Link>
+            </p>
           </Form>
+          )}
         </div>
 
         {/* Dev hint */}

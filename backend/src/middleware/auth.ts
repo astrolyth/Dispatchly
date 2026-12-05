@@ -38,13 +38,20 @@ const requireAuth: RequestHandler = async (req, res, next) => {
   try {
     const {
       rows: [user],
-    } = await pool.query<Pick<UserRow, 'name' | 'role' | 'department' | 'is_active'>>(
-      'SELECT name, role, department, is_active FROM users WHERE id = $1',
+    } = await pool.query<Pick<UserRow, 'name' | 'role' | 'department' | 'is_active' | 'password_changed_at'>>(
+      'SELECT name, role, department, is_active, password_changed_at FROM users WHERE id = $1',
       [claims.userId]
     );
     if (!user?.is_active) {
       res.clearCookie(COOKIE_NAME, { path: '/' });
       return res.status(401).json({ error: 'Account is disabled — please contact an admin' });
+    }
+    // A password change or reset ends every session issued before it. iat has 1 s resolution, so a
+    // token from the same second passes; -infinity (pre-migration users) is never finite, so never trips.
+    const changedAt = new Date(user.password_changed_at).getTime();
+    if (Number.isFinite(changedAt) && (claims.iat ?? 0) < Math.floor(changedAt / 1000)) {
+      res.clearCookie(COOKIE_NAME, { path: '/' });
+      return res.status(401).json({ error: 'Session expired — please log in again' });
     }
     req.user = { ...claims, name: user.name, role: user.role, department: user.department };
     next();

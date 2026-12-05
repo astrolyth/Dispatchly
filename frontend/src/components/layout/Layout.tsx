@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Outlet, useFetcher } from 'react-router-dom';
+import { Link, Outlet, useFetcher } from 'react-router-dom';
 import { useCurrentUser } from '../../context/AuthContext';
 import { NotificationBell } from '../ui/NotificationBell';
 import { Sidebar } from './Sidebar';
@@ -40,6 +40,9 @@ function UserMenu() {
         </div>
         <NotificationBell />
       </div>
+      <Link to="/security" className="btn btn-ghost w-full justify-start text-xs text-gray-500">
+        Security
+      </Link>
       <fetcher.Form method="post" action="/logout">
         <button
           type="submit"

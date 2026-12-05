@@ -63,6 +63,12 @@ export interface UserRow {
   team_id: number | null;
   manager_id: number | null;
   title: string | null;
+  password_changed_at: Date; // sessions issued before this are rejected (migration 033)
+  mfa_secret_enc: string | null;
+  mfa_enabled_at: Date | null;
+  mfa_last_step: string | null; // BIGINT arrives as a string
+  mfa_recovery_hashes: string[] | null;
+  auth_provider: 'password' | 'oidc';
 }
 
 export interface TicketRow {

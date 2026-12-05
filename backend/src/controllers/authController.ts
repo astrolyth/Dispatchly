@@ -2,8 +2,9 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import pool from '../db/pool.ts';
 import { JWT_SECRET, JWT_EXPIRES_IN, COOKIE_NAME } from '../middleware/auth.ts';
-import type { CookieOptions } from 'express';
-import type { Handler } from '../types.ts';
+import type { CookieOptions, Request, Response } from 'express';
+import type { Handler, UserRow } from '../types.ts';
+import { createLimiter } from '../utils/rateLimit.ts';
 import { recordAudit } from '../services/audit.ts';
 
 // Read at call time so env changes (tests, late dotenv) take effect without reloading the module.
@@ -19,37 +20,58 @@ const cookieOptions = (): CookieOptions => ({
 });
 
 // ─── Brute-force guard: 10 failed logins per IP per 15 minutes ───────────────
-// shortcut: in-memory and per process; move to Redis/DB once more than one API process runs.
-const FAIL_LIMIT = 10;
-const WINDOW_MS = 15 * 60 * 1000;
-const failures = new Map<string | undefined, { count: number; resetAt: number }>(); // ip → { count, resetAt }
+const loginLimiter = createLimiter({ limit: 10, windowMs: 15 * 60 * 1000 });
 
-function isBlocked(ip: string | undefined) {
-  const f = failures.get(ip);
-  if (!f) return false;
-  if (Date.now() > f.resetAt) {
-    failures.delete(ip);
-    return false;
-  }
-  return f.count >= FAIL_LIMIT;
+// ─── MFA step cookie ──────────────────────────────────────────────────────────
+// Between "password OK" and "code OK" the browser holds only this 5-minute cookie. It is signed with a
+// key derived from JWT_SECRET, so it can never be replayed as a session cookie (requireAuth uses JWT_SECRET).
+const MFA_COOKIE = 'dispatchly_mfa';
+const MFA_KEY = `${JWT_SECRET}:mfa-step`;
+type MfaPurpose = 'mfa' | 'mfa_setup';
+
+function setMfaCookie(res: Response, userId: number, purpose: MfaPurpose) {
+  const token = jwt.sign({ userId, purpose }, MFA_KEY, { expiresIn: '5m' });
+  res.cookie(MFA_COOKIE, token, { ...cookieOptions(), maxAge: 5 * 60 * 1000 });
 }
 
-function recordFailure(ip: string | undefined) {
-  const now = Date.now();
-  const f = failures.get(ip);
-  if (!f || now > f.resetAt) failures.set(ip, { count: 1, resetAt: now + WINDOW_MS });
-  else f.count++;
-  // Keep memory bounded under a spray from many IPs
-  if (failures.size > 10000) {
-    for (const [k, v] of failures) if (now > v.resetAt) failures.delete(k);
+/** The user id in a valid MFA cookie for this purpose, else null. */
+function readMfaCookie(req: Request, purpose: MfaPurpose) {
+  try {
+    const claims = jwt.verify(req.cookies?.[MFA_COOKIE] ?? '', MFA_KEY) as { userId?: number; purpose?: string };
+    return claims.purpose === purpose && Number.isInteger(claims.userId) ? (claims.userId as number) : null;
+  } catch {
+    return null;
   }
+}
+
+const clearMfaCookie = (res: Response) => res.clearCookie(MFA_COOKIE, { path: '/' });
+
+// Roles that must enrol before getting a session (comma list, e.g. "admin,manager").
+const mfaRequiredFor = (role: string) =>
+  (process.env.MFA_REQUIRED_ROLES ?? '')
+    .split(',')
+    .map((r) => r.trim())
+    .includes(role);
+
+/** Sign a session JWT for this user, set the cookie, and return the public payload. */
+function issueSession(res: Response, user: Pick<UserRow, 'id' | 'email' | 'name' | 'role' | 'department'>) {
+  const payload = {
+    userId: user.id,
+    email: user.email,
+    name: user.name,
+    role: user.role,
+    department: user.department,
+  };
+  const token = jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
+  res.cookie(COOKIE_NAME, token, cookieOptions());
+  return payload;
 }
 
 // ─── POST /api/auth/login ─────────────────────────────────────────────────────
 
 const login: Handler = async (req, res, next) => {
   try {
-    if (isBlocked(req.ip)) {
+    if (loginLimiter.isBlocked(req.ip)) {
       return res.status(429).json({ error: 'Too many failed logins — try again in 15 minutes' });
     }
     // JSON body: login form fields, used as strings once present (as before).
@@ -66,7 +88,7 @@ const login: Handler = async (req, res, next) => {
 
     const valid = user && (await bcrypt.compare(password, user.password_hash));
     if (!valid) {
-      recordFailure(req.ip);
+      loginLimiter.fail(req.ip);
       // Never the attempted email: entity_id is null for unknown accounts.
       await recordAudit(pool, {
         entityType: 'user',
@@ -77,20 +99,19 @@ const login: Handler = async (req, res, next) => {
       });
       return res.status(401).json({ error: 'Invalid email or password' });
     }
-    failures.delete(req.ip);
+    loginLimiter.reset(req.ip);
+    // The password is only the first step for enrolled users, and for roles that must enrol.
+    if (user.mfa_enabled_at) {
+      setMfaCookie(res, user.id, 'mfa');
+      return res.json({ mfaRequired: true });
+    }
+    if (mfaRequiredFor(user.role)) {
+      setMfaCookie(res, user.id, 'mfa_setup');
+      return res.json({ mfaSetupRequired: true });
+    }
     await recordAudit(pool, { entityType: 'user', entityId: user.id, action: 'login', actor: { userId: user.id, name: user.name }, ip: req.ip });
 
-    const payload = {
-      userId: user.id,
-      email: user.email,
-      name: user.name,
-      role: user.role,
-      department: user.department,
-    };
-
-    const token = jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
-    res.cookie(COOKIE_NAME, token, cookieOptions());
-    res.json({ user: payload });
+    res.json({ user: issueSession(res, user) });
   } catch (err) {
     next(err);
   }
@@ -110,4 +131,4 @@ const me: Handler = (req, res) => {
   res.json({ user: req.user });
 };
 
-export { login, logout, me };
+export { login, logout, me, issueSession, setMfaCookie, readMfaCookie, clearMfaCookie, mfaRequiredFor };

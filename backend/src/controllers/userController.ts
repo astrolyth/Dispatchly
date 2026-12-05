@@ -128,6 +128,9 @@ const updateUser: Handler = async (req, res, next) => {
       }
       sets.push(`password_hash = $${values.length + 1}`);
       values.push(await bcrypt.hash(password, 12));
+      // An admin-set password also ends the user's old sessions (app clock, like the JWT iat).
+      sets.push(`password_changed_at = $${values.length + 1}`);
+      values.push(new Date());
     }
 
     ALLOWED.forEach((key) => {
@@ -137,6 +140,12 @@ const updateUser: Handler = async (req, res, next) => {
         values.push(req.body[key]);
       }
     });
+
+    // An admin can clear someone's two-step sign-in (lost phone and recovery codes).
+    const resetMfa = req.body.reset_mfa === true;
+    if (resetMfa) {
+      sets.push('mfa_secret_enc = NULL', 'mfa_enabled_at = NULL', 'mfa_last_step = NULL', 'mfa_recovery_hashes = NULL');
+    }
 
     if (sets.length === 0) return res.status(400).json({ error: 'No valid fields to update' });
 
@@ -165,7 +174,11 @@ const updateUser: Handler = async (req, res, next) => {
 
     if (!user) return res.status(404).json({ error: 'User not found' });
     // A password change is recorded by name only, never the hash.
-    const changes = [...diffFields(before, user, ALLOWED), ...(password ? [{ field: 'password', old: null, new: null }] : [])];
+    const changes = [
+      ...diffFields(before, user, ALLOWED),
+      ...(password ? [{ field: 'password', old: null, new: null }] : []),
+      ...(resetMfa ? [{ field: 'mfa', old: null, new: 'reset' }] : []),
+    ];
     if (changes.length) {
       await recordAudit(pool, {
         entityType: 'user',

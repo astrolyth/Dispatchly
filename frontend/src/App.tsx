@@ -35,6 +35,8 @@ import SkillsPage, { skillsLoader } from './pages/SkillsPage';
 import SchedulesPage, { schedulesLoader } from './pages/SchedulesPage';
 import SlaSettingsPage, { slaSettingsAction, slaSettingsLoader } from './pages/SlaSettingsPage';
 import AuditLogPage, { auditLogLoader } from './pages/AuditLogPage';
+import ResetPasswordPage, { resetPasswordAction } from './pages/ResetPasswordPage';
+import SecurityPage, { securityAction, securityLoader } from './pages/SecurityPage';
 
 /**
  * Root loader — fetches the current user.
@@ -64,6 +66,11 @@ const router = createBrowserRouter([
     path: '/login',
     element: <LoginPage />,
     action: loginAction,
+  },
+  {
+    path: '/reset-password',
+    element: <ResetPasswordPage />,
+    action: resetPasswordAction,
   },
 
   // ── Logout action endpoint ─────────────────────────────────────────────────
@@ -178,6 +185,9 @@ const router = createBrowserRouter([
         loader: slaSettingsLoader,
         action: slaSettingsAction,
       },
+
+      // Own password and sign-in settings (all roles)
+      { path: 'security', element: <SecurityPage />, loader: securityLoader, action: securityAction },
 
       // Admin-only: audit log
       { path: 'admin/audit', element: <AuditLogPage />, loader: auditLogLoader },
