@@ -129,6 +129,33 @@ npm run migrate:status   # list applied / pending migrations
 node dist/src/db/migrate.js up   # compiled runner (after npm run build; what Docker runs)
 ```
 
+## Sign-in security
+
+All settings live in `backend/.env` (see `backend/.env.example`).
+
+**Password reset** needs outgoing email (`SMTP_*`) and `APP_URL` set to the address people open in their browser, because the reset link points there. Changing or resetting a password signs that user out of every other session.
+
+**Two-step sign-in (MFA)** works with any authenticator app. Users turn it on under *Security* in the user menu.
+
+- `MFA_ENC_KEY` encrypts the authenticator secrets. Generate it once with `openssl rand -hex 32` and keep it. If it changes, everyone who has two-step sign-in on is locked out until an admin resets them (`PATCH /api/users/:id` with `{ "reset_mfa": true }`).
+- `MFA_REQUIRED_ROLES=admin,manager` makes those roles set it up before they get a session.
+
+**Single sign-on (OIDC)** is on when `OIDC_ISSUER` and `OIDC_CLIENT_ID` are set. Register this redirect URI with your identity provider, exactly as it appears in `OIDC_REDIRECT_URI`:
+
+```text
+https://<your-dispatchly-host>/api/auth/oidc/callback
+```
+
+| Provider | `OIDC_ISSUER` | Where to register the app |
+| --- | --- | --- |
+| Microsoft Entra ID | `https://login.microsoftonline.com/<tenant-id>/v2.0` | Entra admin center → App registrations → Web redirect URI |
+| Okta | `https://<your-org>.okta.com` | Applications → Create App Integration → OIDC, Web Application |
+| Google | `https://accounts.google.com` | Google Cloud console → APIs & Services → Credentials → OAuth client ID (Web) |
+
+- People sign in with an existing Dispatchly account that has the same email. Set `OIDC_AUTO_CREATE_ROLE=client` to create unknown users with that role instead.
+- `PASSWORD_LOGIN_ENABLED=false` makes the login page SSO-only. Admins can still use a password ("Admin sign-in"), so a broken identity provider never locks everyone out.
+- Two-step sign-in is skipped for SSO logins: the identity provider handles that.
+
 ## API Endpoints
 
 ### Tickets

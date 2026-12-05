@@ -2,6 +2,9 @@
 import '../testkit/env.ts';
 import { test, after, before } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import type { Transporter } from 'nodemailer';
 import pool from '../src/db/pool.ts';
 import { __setTransportForTests } from '../src/services/emailNotifier.ts';
@@ -207,4 +210,163 @@ test('the MFA step token cannot be used as a session token', async () => {
   const mfa = cookiesOf((await login(user.email)).headers).match(/dispatchly_mfa=([^;]+)/)?.[1];
   assert.ok(mfa);
   assert.equal((await me(`dispatchly_token=${mfa}`)).status, 401);
+});
+
+// ─── Task 6.3: OIDC single sign-on, against a mock IdP ───────────────────────
+
+const b64url = (b: Buffer | string) => Buffer.from(b).toString('base64url');
+const idpKeys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const idpCodes = new Map<string, { nonce: string; challenge: string; email: string }>();
+let idpEmail = '';
+let idp: http.Server;
+let issuer = '';
+
+function signIdToken(claims: Record<string, unknown>) {
+  const head = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: 'k1' }));
+  const body = b64url(JSON.stringify(claims));
+  const sig = crypto.sign('RSA-SHA256', Buffer.from(`${head}.${body}`), idpKeys.privateKey);
+  return `${head}.${body}.${b64url(sig)}`;
+}
+
+before(async () => {
+  idp = http.createServer((req, res) => {
+    const url = new URL(req.url ?? '/', issuer);
+    const json = (o: unknown) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(o));
+    };
+    if (url.pathname === '/.well-known/openid-configuration') {
+      return json({
+        issuer,
+        authorization_endpoint: `${issuer}/authorize`,
+        token_endpoint: `${issuer}/token`,
+        jwks_uri: `${issuer}/jwks`,
+        response_types_supported: ['code'],
+        subject_types_supported: ['public'],
+        id_token_signing_alg_values_supported: ['RS256'],
+        code_challenge_methods_supported: ['S256'],
+      });
+    }
+    if (url.pathname === '/jwks') {
+      return json({ keys: [{ ...idpKeys.publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'RS256', use: 'sig' }] });
+    }
+    if (url.pathname === '/authorize') {
+      const code = crypto.randomBytes(8).toString('hex');
+      const q = url.searchParams;
+      idpCodes.set(code, { nonce: q.get('nonce') ?? '', challenge: q.get('code_challenge') ?? '', email: idpEmail });
+      res.writeHead(302, { location: `${q.get('redirect_uri')}?code=${code}&state=${q.get('state')}` });
+      return res.end();
+    }
+    if (url.pathname === '/token') {
+      let raw = '';
+      req.on('data', (c) => {
+        raw += c;
+      });
+      req.on('end', () => {
+        const form = new URLSearchParams(raw);
+        const grant = idpCodes.get(form.get('code') ?? '');
+        const verifier = form.get('code_verifier') ?? '';
+        if (!grant || b64url(crypto.createHash('sha256').update(verifier).digest()) !== grant.challenge) {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify({ error: 'invalid_grant' }));
+        }
+        const now = Math.floor(Date.now() / 1000);
+        json({
+          access_token: 'at',
+          token_type: 'Bearer',
+          expires_in: 300,
+          id_token: signIdToken({
+            iss: issuer,
+            aud: 'dispatchly-test',
+            sub: `sub-${grant.email}`,
+            email: grant.email,
+            email_verified: true,
+            name: 'SSO Person',
+            nonce: grant.nonce,
+            iat: now,
+            exp: now + 300,
+          }),
+        });
+      });
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => idp.listen(0, '127.0.0.1', () => r()));
+  issuer = `http://127.0.0.1:${(idp.address() as AddressInfo).port}`;
+  Object.assign(process.env, {
+    OIDC_ISSUER: issuer,
+    OIDC_CLIENT_ID: 'dispatchly-test',
+    OIDC_CLIENT_SECRET: 'secret',
+    OIDC_LABEL: 'Test IdP',
+    APP_URL: 'http://app.test',
+  });
+});
+after(() => new Promise<void>((r) => idp.close(() => r())));
+
+// Follow start → IdP authorize → callback by hand; returns the callback response.
+async function ssoLogin(email: string, tamperState = false) {
+  process.env.OIDC_REDIRECT_URI = `${app.baseUrl}/api/auth/oidc/callback`; // the app's port is known only now
+  idpEmail = email;
+  const start = await fetch(`${app.baseUrl}/api/auth/oidc/start`, { redirect: 'manual' });
+  assert.equal(start.status, 302);
+  const oidcCookie = cookiesOf(start.headers);
+  const authorize = await fetch(start.headers.get('location') ?? '', { redirect: 'manual' });
+  const back = new URL(authorize.headers.get('location') ?? '');
+  if (tamperState) back.searchParams.set('state', 'tampered');
+  return fetch(back, { redirect: 'manual', headers: { cookie: oidcCookie } });
+}
+
+test('auth config reports SSO and password login', async () => {
+  const r = await api<{ sso: boolean; ssoLabel: string; passwordLogin: boolean }>(app.baseUrl, '', 'GET', '/api/auth/config');
+  assert.deepEqual(r.json, { sso: true, ssoLabel: 'Test IdP', passwordLogin: true });
+});
+
+test('SSO login for an existing user issues a session', async () => {
+  const user = await createUser({ role: 'agent' });
+  const cb = await ssoLogin(user.email.toUpperCase());
+  assert.equal(cb.status, 302);
+  assert.equal(cb.headers.get('location'), 'http://app.test/');
+  const session = sessionCookie(cb.headers);
+  const who = await api<{ user: { userId: number } }>(app.baseUrl, session, 'GET', '/api/auth/me');
+  assert.equal(who.json.user.userId, user.id);
+  const { rows } = await pool.query(`SELECT 1 FROM audit_events WHERE action = 'login' AND entity_id = $1 AND new_value = 'oidc'`, [user.id]);
+  assert.equal(rows.length, 1);
+});
+
+test('tampered state → 400 and no session cookie', async () => {
+  const user = await createUser({ role: 'agent' });
+  const cb = await ssoLogin(user.email, true);
+  assert.equal(cb.status, 400);
+  assert.equal(sessionCookie(cb.headers), '');
+});
+
+test('unknown email without auto-create redirects with sso_no_account; with it, a user is created', async () => {
+  const cb = await ssoLogin('stranger@idp.test');
+  assert.equal(cb.headers.get('location'), 'http://app.test/login?error=sso_no_account');
+  assert.equal(sessionCookie(cb.headers), '');
+
+  process.env.OIDC_AUTO_CREATE_ROLE = 'client';
+  try {
+    const created = await ssoLogin('newbie@idp.test');
+    assert.equal(created.status, 302);
+    const { rows } = await pool.query(`SELECT role, auth_provider FROM users WHERE email = 'newbie@idp.test'`);
+    assert.deepEqual(rows, [{ role: 'client', auth_provider: 'oidc' }]);
+    assert.equal((await me(sessionCookie(created.headers))).status, 200);
+  } finally {
+    delete process.env.OIDC_AUTO_CREATE_ROLE;
+  }
+});
+
+test('PASSWORD_LOGIN_ENABLED=false blocks agent password login but not admin', async () => {
+  const agent = await createUser({ role: 'agent' });
+  const admin = await createUser({ role: 'admin' });
+  process.env.PASSWORD_LOGIN_ENABLED = 'false';
+  try {
+    assert.equal((await login(agent.email)).status, 403);
+    assert.equal((await login(agent.email, 'wrong')).status, 401); // no hint that the account exists
+    assert.equal((await login(admin.email)).status, 200);
+  } finally {
+    delete process.env.PASSWORD_LOGIN_ENABLED;
+  }
 });

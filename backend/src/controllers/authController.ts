@@ -100,6 +100,11 @@ const login: Handler = async (req, res, next) => {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
     loginLimiter.reset(req.ip);
+    // SSO-only deployments: password sign-in stays open for admins (break-glass). Checked after the
+    // password, so a wrong password still says 401 and nothing reveals whether the account exists.
+    if (process.env.PASSWORD_LOGIN_ENABLED === 'false' && user.role !== 'admin') {
+      return res.status(403).json({ error: 'Password sign-in is turned off — use single sign-on' });
+    }
     // The password is only the first step for enrolled users, and for roles that must enrol.
     if (user.mfa_enabled_at) {
       setMfaCookie(res, user.id, 'mfa');

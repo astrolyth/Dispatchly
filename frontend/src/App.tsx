@@ -18,7 +18,7 @@ import FieldJobPage, { fieldJobAction, fieldJobLoader } from './pages/FieldJobPa
 import FieldJobsPage, { fieldJobsLoader } from './pages/FieldJobsPage';
 import { KbArticlePage, kbArticleLoader } from './pages/KbArticlePage';
 import { KbPage, kbLoader } from './pages/KbPage';
-import LoginPage, { loginAction } from './pages/LoginPage';
+import LoginPage, { loginAction, loginLoader } from './pages/LoginPage';
 import { NewTicketPage, newTicketAction } from './pages/NewTicketPage';
 import MileageReportPage, { mileageLoader } from './pages/MileageReportPage';
 import OnCallPage, { onCallAction, onCallLoader } from './pages/OnCallPage';
@@ -65,6 +65,7 @@ const router = createBrowserRouter([
   {
     path: '/login',
     element: <LoginPage />,
+    loader: loginLoader,
     action: loginAction,
   },
   {

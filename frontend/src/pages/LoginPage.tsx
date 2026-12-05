@@ -5,6 +5,7 @@ import {
   Link,
   redirect,
   useActionData,
+  useLoaderData,
   useNavigate,
   useNavigation,
 } from 'react-router-dom';
@@ -13,9 +14,9 @@ import type { ApiError } from '../types';
 
 // Sign-in is one or two steps: password, then (if enrolled) a code from the authenticator app.
 // A role that must use two-step sign-in but has not enrolled sets it up here before getting a session.
-export async function loginAction({ request }: ActionFunctionArgs): Promise<
-  Response | { error?: string; step?: 'mfa' | 'setup' }
-> {
+export async function loginAction({
+  request,
+}: ActionFunctionArgs): Promise<Response | { error?: string; step?: 'mfa' | 'setup' }> {
   const formData = await request.formData();
   const from = String(formData.get('from') || '/');
 
@@ -61,7 +62,10 @@ function CodeStep({ from, error, busy }: { from: string; error?: string; busy: b
       <input type="hidden" name="_step" value="mfa" />
       <input type="hidden" name="from" value={from} />
       {error && (
-        <div className="mb-4 rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700" role="alert">
+        <div
+          className="mb-4 rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700"
+          role="alert"
+        >
           {error}
         </div>
       )}
@@ -81,14 +85,37 @@ function CodeStep({ from, error, busy }: { from: string; error?: string; busy: b
       <button type="submit" disabled={busy} className="btn btn-primary w-full justify-center">
         {busy ? 'Checking…' : 'Verify'}
       </button>
-      <button type="button" className="btn-ghost text-xs w-full mt-3" onClick={() => setRecovery(!recovery)}>
+      <button
+        type="button"
+        className="btn-ghost text-xs w-full mt-3"
+        onClick={() => setRecovery(!recovery)}
+      >
         {recovery ? 'Use the authenticator app instead' : 'Use a recovery code'}
       </button>
     </Form>
   );
 }
 
+// Messages for /login?error=… set by the SSO callback
+const SSO_ERRORS: Partial<Record<string, string>> = {
+  sso_no_account: 'No Dispatchly account uses that email address. Ask an admin to add you.',
+  sso_no_email: 'Your sign-in provider did not share a verified email address.',
+};
+
+/** What to offer: SSO button, password form, or both (GET /api/auth/config). */
+export async function loginLoader(): Promise<{
+  sso: boolean;
+  ssoLabel: string;
+  passwordLogin: boolean;
+}> {
+  const res = await fetch('/api/auth/config');
+  return res.ok ? res.json() : { sso: false, ssoLabel: 'SSO', passwordLogin: true };
+}
+
 export default function LoginPage() {
+  const config = useLoaderData<typeof loginLoader>();
+  const [showPassword, setShowPassword] = useState(false);
+  const passwordForm = config.passwordLogin || showPassword;
   const actionData = useActionData<typeof loginAction>();
   const navigation = useNavigation();
   const navigate = useNavigate();
@@ -96,9 +123,9 @@ export default function LoginPage() {
   const isSubmitting = navigation.state === 'submitting';
 
   // Preserve the redirect destination through the form
-  const from =
-    new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '').get('from') ||
-    '/';
+  const query = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
+  const from = query.get('from') || '/';
+  const ssoError = SSO_ERRORS[query.get('error') ?? ''];
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gray-50 px-4">
@@ -125,64 +152,100 @@ export default function LoginPage() {
           {step === 'setup' ? (
             <>
               <h2 className="text-sm font-semibold text-gray-700 mb-3">Set up two-step sign-in</h2>
-              <p className="text-xs text-gray-500 mb-4">Your role requires it before you can continue.</p>
+              <p className="text-xs text-gray-500 mb-4">
+                Your role requires it before you can continue.
+              </p>
               <MfaEnrol onDone={() => navigate(from)} />
             </>
           ) : step === 'mfa' ? (
             <CodeStep from={from} error={actionData?.error} busy={isSubmitting} />
           ) : (
-          <Form method="post" noValidate>
-            <input type="hidden" name="from" value={from} />
+            <>
+              {ssoError && (
+                <div
+                  className="mb-4 rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700"
+                  role="alert"
+                >
+                  {ssoError}
+                </div>
+              )}
+              {config.sso && (
+                // A full page load, not a router link: the API redirects to the identity provider.
+                <a href="/api/auth/oidc/start" className="btn btn-primary w-full justify-center">
+                  Sign in with {config.ssoLabel}
+                </a>
+              )}
+              {config.sso && passwordForm && (
+                <div className="flex items-center gap-3 my-5 text-xs text-gray-400">
+                  <span className="flex-1 border-t border-gray-200" />
+                  or
+                  <span className="flex-1 border-t border-gray-200" />
+                </div>
+              )}
+              {!passwordForm && (
+                <button
+                  type="button"
+                  className="btn-ghost text-xs w-full mt-3"
+                  onClick={() => setShowPassword(true)}
+                >
+                  Admin sign-in
+                </button>
+              )}
+              {passwordForm && (
+                <Form method="post" noValidate>
+                  <input type="hidden" name="from" value={from} />
 
-            {actionData?.error && (
-              <div className="mb-4 rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
-                {actionData.error}
-              </div>
-            )}
+                  {actionData?.error && (
+                    <div className="mb-4 rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
+                      {actionData.error}
+                    </div>
+                  )}
 
-            <div className="mb-4">
-              <label htmlFor="email" className="label">
-                Email address
-              </label>
-              <input
-                id="email"
-                name="email"
-                type="email"
-                autoComplete="email"
-                required
-                className="input"
-                placeholder="you@example.com"
-              />
-            </div>
+                  <div className="mb-4">
+                    <label htmlFor="email" className="label">
+                      Email address
+                    </label>
+                    <input
+                      id="email"
+                      name="email"
+                      type="email"
+                      autoComplete="email"
+                      required
+                      className="input"
+                      placeholder="you@example.com"
+                    />
+                  </div>
 
-            <div className="mb-6">
-              <label htmlFor="password" className="label">
-                Password
-              </label>
-              <input
-                id="password"
-                name="password"
-                type="password"
-                autoComplete="current-password"
-                required
-                className="input"
-                placeholder="••••••••"
-              />
-            </div>
+                  <div className="mb-6">
+                    <label htmlFor="password" className="label">
+                      Password
+                    </label>
+                    <input
+                      id="password"
+                      name="password"
+                      type="password"
+                      autoComplete="current-password"
+                      required
+                      className="input"
+                      placeholder="••••••••"
+                    />
+                  </div>
 
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="btn btn-primary w-full justify-center"
-            >
-              {isSubmitting ? 'Signing in…' : 'Sign in'}
-            </button>
-            <p className="text-center text-sm mt-4">
-              <Link to="/reset-password" className="text-blue-600 hover:underline">
-                Forgot password?
-              </Link>
-            </p>
-          </Form>
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="btn btn-primary w-full justify-center"
+                  >
+                    {isSubmitting ? 'Signing in…' : 'Sign in'}
+                  </button>
+                  <p className="text-center text-sm mt-4">
+                    <Link to="/reset-password" className="text-blue-600 hover:underline">
+                      Forgot password?
+                    </Link>
+                  </p>
+                </Form>
+              )}
+            </>
           )}
         </div>
 
