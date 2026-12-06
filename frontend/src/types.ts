@@ -168,6 +168,8 @@ export interface User {
   is_active: boolean;
   availability_status: string;
   skills: string[] | null;
+  /** Admin user list only: whether two-step sign-in is on */
+  mfa_enabled?: boolean;
 }
 
 // ─── Knowledge base ─────────────────────────────────────────────────────────
@@ -529,3 +531,47 @@ export interface SavedView {
   is_shared: boolean;
   created_at: string;
 }
+
+// ─── Field dispatch ─────────────────────────────────────────────────────────
+
+/** A ticket row with its dispatch state (GET /api/dispatch board, GET /api/dispatch/mine). */
+export interface DispatchJob extends Ticket {
+  dispatch_state: string | null;
+  technician_user_id?: number | null;
+  technician_name?: string | null;
+}
+
+/** GET /api/dispatch/technicians. Coordinates are NUMERIC, so they arrive as strings. */
+export interface FieldTechnician {
+  id: number;
+  name: string;
+  role: Role;
+  current_status: string;
+  open_tickets: number;
+  current_ticket_id: number | null;
+  current_dispatch_state: string | null;
+  last_lat: string | null;
+  last_lng: string | null;
+  last_seen_at: string | null;
+}
+
+/** GET /api/dispatch/mileage. Kilometres are NUMERIC sums, so they arrive as strings. */
+export interface MileageReport {
+  from: string;
+  to: string;
+  technicians: {
+    technician_id: number;
+    technician_name: string;
+    visits: number;
+    travel_km: string;
+    chain_km: string;
+    travel_km_unverified: string;
+    chain_km_unverified: string;
+    unverified_visits: number;
+  }[];
+}
+
+/** The position body sent with a field transition (POST …/dispatch/en-route etc.). */
+export type Stamp =
+  | { lat: number; lng: number; accuracy_m: number; source: 'gps'; device_captured_at: string }
+  | { source: 'unavailable'; device_captured_at: string };

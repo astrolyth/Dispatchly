@@ -1,4 +1,3 @@
-// @ts-nocheck shortcut: ~80 partial row/pool stubs from the JS version, type them when this file is next reworked.
 // Dispatch pure-module checks — run with `npm test` (no DB needed).
 import { assertTransition, ticketStatusFor } from './services/dispatchState.ts';
 import { validateStamp } from './utils/coords.ts';
@@ -12,6 +11,26 @@ import test from 'node:test';
 import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { Pool, PoolClient } from 'pg';
+import type { FetchLike } from './services/roadDistance.ts';
+
+// ─── Typed test doubles ──────────────────────────────────────────────────────
+// Errors thrown by the code under test carry an HTTP status.
+const hasStatus = (code: number) => (e: unknown) => (e as { status?: number }).status === code;
+// What a fake client records: the SQL and its parameters (a release() call logs { released: true }).
+type Logged = { sql?: string; params?: unknown[]; released?: boolean };
+type FakeQuery = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number }>;
+// pg stand-ins with only the query/connect/release the code under test calls, cast here and nowhere else.
+const asClient = (query: FakeQuery) => ({ query }) as unknown as PoolClient;
+const asPool = (client: { query: FakeQuery; release: () => void }) =>
+  ({ connect: async () => client }) as unknown as Pool;
+// A fetch stand-in with the engine client's FetchLike signature.
+const asFetch = (f: (url: string, init: RequestInit) => Promise<unknown>) => f as FetchLike;
+// The value of an { ok: true } result; fails the test otherwise.
+function okValue<T>(r: { ok: true; value: T } | { ok: false; error: string }): T {
+  assert.ok(r.ok, r.ok ? '' : r.error);
+  return r.value;
+}
 
 test('assertTransition allows the happy path in order', () => {
   const tech = { assignmentStatus: 'accepted', isAssignedTechnician: true, isDispatcher: false };
@@ -33,7 +52,7 @@ test('assertTransition refuses out-of-order transitions with 409', () => {
   ]) {
     assert.throws(
       () => assertTransition(from, action, tech),
-      (e) => e.status === 409,
+      hasStatus(409),
       `${from} -> ${action} should be 409`
     );
   }
@@ -48,7 +67,7 @@ test('assertTransition requires an accepted assignment before travel', () => {
           isAssignedTechnician: true,
           isDispatcher: false,
         }),
-      (e) => e.status === 409
+      hasStatus(409)
     );
   }
 });
@@ -57,11 +76,11 @@ test("assertTransition refuses a technician acting on someone else's job with 40
   const other = { assignmentStatus: 'accepted', isAssignedTechnician: false, isDispatcher: false };
   assert.throws(
     () => assertTransition('scheduled', 'en_route', other),
-    (e) => e.status === 403
+    hasStatus(403)
   );
   assert.throws(
     () => assertTransition('en_route', 'on_site', other),
-    (e) => e.status === 403
+    hasStatus(403)
   );
 });
 
@@ -70,7 +89,7 @@ test('assertTransition allows cancel only for a dispatcher and not after closing
   assert.equal(assertTransition('en_route', 'cancel', disp), 'cancelled');
   assert.throws(
     () => assertTransition('closed', 'cancel', disp),
-    (e) => e.status === 409
+    hasStatus(409)
   );
   assert.throws(
     () =>
@@ -79,7 +98,7 @@ test('assertTransition allows cancel only for a dispatcher and not after closing
         isAssignedTechnician: true,
         isDispatcher: false,
       }),
-    (e) => e.status === 403
+    hasStatus(403)
   );
 });
 
@@ -93,7 +112,7 @@ test('ticketStatusFor maps only the transitions that move a ticket', () => {
 
 test('validateStamp accepts numeric strings from a form body', () => {
   const r = validateStamp({ lat: '43.6532', lng: '-79.3832', accuracy_m: '12.5' });
-  assert.equal(r.ok, true);
+  assert.ok(r.ok);
   assert.equal(r.value.lat, 43.6532);
   assert.equal(r.value.lng, -79.3832);
   assert.equal(r.value.accuracy_m, 12.5);
@@ -124,19 +143,19 @@ test('validateStamp treats 0,0 as a real coordinate', () => {
 
 test('validateStamp marks a poor fix unverified but still accepts it', () => {
   const r = validateStamp({ lat: 43.65, lng: -79.38, accuracy_m: 450 });
-  assert.equal(r.ok, true);
+  assert.ok(r.ok);
   assert.equal(r.value.verified, false);
 });
 
 test('validateStamp accepts source unavailable with no coordinates', () => {
   const r = validateStamp({ source: 'unavailable' });
-  assert.equal(r.ok, true);
+  assert.ok(r.ok);
   assert.equal(r.value.lat, null);
   assert.equal(r.value.verified, false);
 });
 
 test('validateStamp marks a manual position unverified', () => {
-  assert.equal(validateStamp({ lat: 43.65, lng: -79.38, source: 'manual' }).value.verified, false);
+  assert.equal(okValue(validateStamp({ lat: 43.65, lng: -79.38, source: 'manual' })).verified, false);
 });
 
 test('validateStamp rejects an unknown source and a negative accuracy', () => {
@@ -161,7 +180,7 @@ test('validateStamp rejects a device clock more than 24h from the server', () =>
   );
   assert.equal(validateStamp({ ...base, device_captured_at: 'not-a-date' }, now).ok, false);
   // Absent is fine — the server clock is then the only record.
-  assert.equal(validateStamp(base, now).value.device_captured_at, null);
+  assert.equal(okValue(validateStamp(base, now)).device_captured_at, null);
 });
 
 test('haversineKm matches a known distance', () => {
@@ -229,6 +248,7 @@ test('pickPreviousStamp ignores other technicians and the current ticket', () =>
     }, // older
   ];
   const got = pickPreviousStamp(rows, { userId: 5, ticketId: 42, before, lookbackHours: 16 });
+  assert.ok(got);
   assert.equal(got.ticket_id, 41);
 });
 
@@ -273,7 +293,7 @@ test('pickPreviousStamp ignores stamps at or after the reference time', () => {
 test('roadDistanceKm reports the haversine method in phase 1', async () => {
   const r = await roadDistanceKm({ lat: 43.6532, lng: -79.3832 }, { lat: 45.4215, lng: -75.6972 });
   assert.equal(r.method, 'haversine');
-  assert.ok(Math.abs(r.km - 352) / 352 < 0.01);
+  assert.ok(r.km !== null && Math.abs(r.km - 352) / 352 < 0.01);
   // A missing point yields a null distance rather than a rejection.
   const none = await roadDistanceKm(null, { lat: 0, lng: 0 });
   assert.equal(none.km, null);
@@ -316,6 +336,7 @@ test('pickPreviousStamp coerces string ids from request params', () => {
     }, // older
   ];
   const got = pickPreviousStamp(rows, { userId: '5', ticketId: '42', before, lookbackHours: 16 });
+  assert.ok(got);
   assert.equal(got.ticket_id, 41);
 });
 
@@ -370,6 +391,7 @@ test("pickPreviousStamp uses the latest stamp when it is another ticket's arrive
     },
   ];
   const got = pickPreviousStamp(rows, { userId: 5, ticketId: 42, before, lookbackHours: 16 });
+  assert.ok(got);
   assert.equal(got.ticket_id, 40);
   assert.equal(got.lat, 2);
 });
@@ -397,6 +419,7 @@ test("pickPreviousStamp is not blocked by this ticket's own depart stamp", () =>
     },
   ];
   const got = pickPreviousStamp(rows, { userId: 5, ticketId: 42, before, lookbackHours: 16 });
+  assert.ok(got);
   assert.equal(got.ticket_id, 40);
 });
 
@@ -441,13 +464,14 @@ test('pickPreviousStamp takes the most recent stamp when a close follows an arri
     },
   ];
   const got = pickPreviousStamp(rows, { userId: 5, ticketId: 42, before, lookbackHours: 16 });
+  assert.ok(got);
   assert.equal(got.kind, 'close');
   assert.equal(got.lat, 2);
 });
 
 // ─── Source-text agreement checks (no DB, no server) ──────────────────────────
 
-const readSrc = (p) => fs.readFileSync(path.join(import.meta.dirname, '..', p), 'utf8');
+const readSrc = (p: string) => fs.readFileSync(path.join(import.meta.dirname, '..', p), 'utf8');
 
 // The two handlers that abandon a visit. A column either handler forgets is a value the next visit
 // inherits, so a future migration's new per-visit column must be added to one of these KEPT lists
@@ -486,9 +510,7 @@ test('every per-visit ticket_dispatch column is reset by both re-dispatch and ca
   assert.ok(table, 'could not find CREATE TABLE ticket_dispatch in migration 023');
   const columns = table[1]
     .split('\n')
-    .map((l) => l.match(/^\s{6}([a-z_]+)\s{2,}/))
-    .filter(Boolean)
-    .map((m) => m[1]);
+    .flatMap((l) => l.match(/^\s{6}([a-z_]+)\s{2,}/)?.[1] ?? []);
   // Later migrations add per-visit columns by ALTER, which the CREATE TABLE scrape cannot see.
   // Only ticket_dispatch ALTERs count; other tables' ADD COLUMNs are ignored.
   const later = fs
@@ -610,7 +632,7 @@ test('extensionFor maps the allowlist and rejects everything else', () => {
     null,
     undefined,
   ]) {
-    assert.equal(extensionFor(bad), null, `${bad} must not be accepted`);
+    assert.equal(extensionFor(bad as string), null, `${bad} must not be accepted`); // hostile input
   }
 });
 
@@ -635,8 +657,8 @@ test('resolvePath refuses to escape the uploads root', () => {
     ['a', 'b'],
   ]) {
     assert.throws(
-      () => resolvePath(evil),
-      (e) => e.status === 400 && /outside|invalid/i.test(e.message),
+      () => resolvePath(evil as string), // hostile input
+      (e: unknown) => hasStatus(400)(e) && /outside|invalid/i.test((e as Error).message),
       `${JSON.stringify(evil)} must be refused with 400`
     );
   }
@@ -656,8 +678,8 @@ test('buildStorageKey refuses a mime it cannot name an extension for', () => {
     undefined,
   ]) {
     assert.throws(
-      () => buildStorageKey(42, bad),
-      (e) => e.status === 400,
+      () => buildStorageKey(42, bad as string), // hostile input
+      hasStatus(400),
       `mime ${JSON.stringify(bad)} must be refused, not turned into a .null key`
     );
   }
@@ -675,7 +697,7 @@ test('validateCloseout requires work performed and a customer name', () => {
 test('validateCloseout coerces and bounds part quantities', () => {
   const base = { work_performed: 'x', customer_name: 'A' };
   const ok = validateCloseout({ ...base, parts: [{ part_name: 'PSU', quantity: '2' }] });
-  assert.equal(ok.ok, true);
+  assert.ok(ok.ok);
   assert.strictEqual(ok.value.parts[0].quantity, 2);
   assert.equal(ok.value.parts[0].unit, 'ea');
   for (const q of [0, -1, 'abc', null, undefined, '', 1e8, 0.004, true, [], {}]) {
@@ -703,7 +725,7 @@ test('decodeSignature accepts only a PNG data URL within the size cap', () => {
   ]);
   const png = `data:image/png;base64,${pngBytes.toString('base64')}`;
   const good = decodeSignature(png);
-  assert.equal(good.ok, true);
+  assert.ok(good.ok);
   assert.equal(good.mime, 'image/png');
   assert.ok(Buffer.isBuffer(good.buffer));
   for (const bad of [
@@ -726,12 +748,12 @@ test('decodeSignature accepts only a PNG data URL within the size cap', () => {
 test('buildStorageKey refuses a ticketId that is not a positive integer', () => {
   for (const bad of ['../../x', '1/../..', '1.5', undefined, null, 0, -3, '', 'abc']) {
     assert.throws(
-      () => buildStorageKey(bad, 'image/png'),
-      (e) => e.status === 400,
+      () => buildStorageKey(bad as number, 'image/png'), // hostile input
+      hasStatus(400),
       `ticketId ${JSON.stringify(bad)} must be refused`
     );
   }
-  assert.match(buildStorageKey('42', 'image/png'), /^dispatch\/42\//);
+  assert.match(buildStorageKey('42' as unknown as number, 'image/png'), /^dispatch\/42\//); // a string id from params
 });
 
 test('sniffMime identifies the allowlisted types and rejects a disguised file', () => {
@@ -751,11 +773,11 @@ test('sniffMime identifies the allowlisted types and rejects a disguised file', 
 // ---- Phase 3 Task 2: road distance cache + engine (pure; engine stubbed, no DB, no network) ----
 const A = { lat: 43.6532, lng: -79.3832 };
 const B = { lat: 45.4215, lng: -75.6972 };
-const okFetch = (body) => async () => ({ ok: true, status: 200, json: async () => body });
+const okFetch = (body: unknown) => asFetch(async () => ({ ok: true, status: 200, json: async () => body }));
 const engineBody = { sources_to_targets: [[{ distance: 450.123, time: 16200 }]] };
 
 test('cacheKey rounds to 4dp so repeat visits to one site hit the cache', () => {
-  const k = (lat) => cacheKey({ lat, lng: -79.3832 }, B);
+  const k = (lat: number) => cacheKey({ lat, lng: -79.3832 }, B);
   assert.deepEqual(k(43.653201), k(43.653249));
   assert.notDeepEqual(k(43.6532), k(43.654));
 });
@@ -782,11 +804,11 @@ test('roadDistanceKm falls back to haversine when the engine is unreachable', as
     };
     for (const [name, fetchImpl] of Object.entries(failures)) {
       const r = await roadDistanceKm(A, B, {
-        client: { query: async () => ({ rows: [] }) },
-        fetchImpl,
+        client: asClient(async () => ({ rows: [] })),
+        fetchImpl: asFetch(fetchImpl),
       });
       assert.equal(r.method, 'haversine', name);
-      assert.ok(r.km > 0, name);
+      assert.ok((r.km ?? 0) > 0, name);
     }
   } finally {
     delete process.env.VALHALLA_URL;
@@ -795,9 +817,9 @@ test('roadDistanceKm falls back to haversine when the engine is unreachable', as
 
 test('roadDistanceKm reports the engine method and minutes on success', async () => {
   process.env.VALHALLA_URL = 'http://engine.invalid';
-  const writes = [];
+  const writes: unknown[] = [];
   const client = {
-    query: async (sql, params) => {
+    query: async (sql: string, params?: unknown[]) => {
       if (/INSERT INTO road_distance_cache/.test(sql)) {
         assert.match(sql, /ON CONFLICT DO NOTHING/);
         writes.push(params);
@@ -806,7 +828,7 @@ test('roadDistanceKm reports the engine method and minutes on success', async ()
     },
   };
   try {
-    const r = await roadDistanceKm(A, B, { client, fetchImpl: okFetch(engineBody) });
+    const r = await roadDistanceKm(A, B, { client: asClient(client.query), fetchImpl: okFetch(engineBody) });
     assert.deepEqual(r, { km: 450.12, minutes: 270, method: 'valhalla' });
     assert.equal(writes.length, 1);
   } finally {
@@ -821,7 +843,7 @@ test('roadDistanceKm answers from the cache without calling the engine', async (
   };
   const boom = async () => assert.fail('engine must not be called on a cache hit');
   try {
-    const r = await roadDistanceKm(A, B, { client, fetchImpl: boom });
+    const r = await roadDistanceKm(A, B, { client: asClient(client.query), fetchImpl: boom });
     assert.deepEqual(r, { km: 12.3, minutes: 15, method: 'valhalla' });
   } finally {
     delete process.env.VALHALLA_URL;
@@ -832,7 +854,7 @@ test('roadDistanceKm with no engine configured or no client is haversine and tou
   const boom = async () => assert.fail('network must not be touched');
   const client = { query: async () => assert.fail('db must not be touched') };
   delete process.env.VALHALLA_URL;
-  const unset = await roadDistanceKm(A, B, { client, fetchImpl: boom });
+  const unset = await roadDistanceKm(A, B, { client: asClient(client.query), fetchImpl: boom });
   assert.equal(unset.method, 'haversine');
   process.env.VALHALLA_URL = 'http://engine.invalid';
   try {
@@ -859,15 +881,15 @@ test('roadDistanceKm never caches or returns an implausible engine answer', asyn
   try {
     // negative, and a "road" far shorter than the ~450 km straight line
     for (const distance of [-3, 0, 200]) {
-      const writes = [];
+      const writes: unknown[] = [];
       const client = {
-        query: async (sql) => {
+        query: async (sql: string) => {
           if (/INSERT/.test(sql)) writes.push(sql);
           return { rows: [] };
         },
       };
       const body = { sources_to_targets: [[{ distance, time: 600 }]] };
-      const r = await roadDistanceKm(A, B, { client, fetchImpl: okFetch(body) });
+      const r = await roadDistanceKm(A, B, { client: asClient(client.query), fetchImpl: okFetch(body) });
       assert.equal(r.method, 'haversine', `distance ${distance}`);
       assert.equal(writes.length, 0, `distance ${distance} was cached`);
     }
@@ -879,16 +901,16 @@ test('roadDistanceKm never caches or returns an implausible engine answer', asyn
 test('the engine is asked about the rounded grid cell, so the cache is a pure function of its key', async () => {
   process.env.VALHALLA_URL = 'http://engine.invalid';
   let sent: { sources: unknown[]; targets: unknown[] } | undefined;
-  const fetchImpl = async (_u, init) => {
-    sent = JSON.parse(init.body);
+  const fetchImpl = asFetch(async (_u, init) => {
+    sent = JSON.parse(String(init.body));
     return { ok: true, status: 200, json: async () => engineBody };
-  };
+  });
   try {
     await roadDistanceKm({ lat: 43.653249, lng: -79.383249 }, B, {
-      client: { query: async () => ({ rows: [] }) },
+      client: asClient(async () => ({ rows: [] })),
       fetchImpl,
     });
-    assert.deepEqual(sent.sources[0], { lat: 43.6532, lon: -79.3832 });
+    assert.deepEqual(sent?.sources[0], { lat: 43.6532, lon: -79.3832 });
   } finally {
     delete process.env.VALHALLA_URL;
   }
@@ -931,16 +953,16 @@ test('a short-leg engine answer equal to the rounded cell straight line is accep
   const a = { lat: 43.65326, lng: -79.3833 };
   const b = { lat: 43.65594, lng: -79.3833 };
   const cellKm = haversineKm({ lat: 43.6533, lng: -79.3833 }, { lat: 43.6559, lng: -79.3833 });
-  const writes = [];
+  const writes: unknown[] = [];
   const client = {
-    query: async (sql) => {
+    query: async (sql: string) => {
       if (/INSERT/.test(sql)) writes.push(sql);
       return { rows: [] };
     },
   };
   try {
     const body = { sources_to_targets: [[{ distance: cellKm, time: 60 }]] };
-    const r = await roadDistanceKm(a, b, { client, fetchImpl: okFetch(body) });
+    const r = await roadDistanceKm(a, b, { client: asClient(client.query), fetchImpl: okFetch(body) });
     assert.equal(r.method, 'valhalla');
     assert.equal(writes.length, 1);
   } finally {
@@ -983,10 +1005,10 @@ test('a leg already upgraded is not re-queued, but its sibling still is', () => 
   assert.deepEqual(pendingLegs(row), ['chain']);
 });
 
-function fakeBackfillPool(queueRow, stamps) {
-  const log = [];
+function fakeBackfillPool(queueRow: object, stamps: object[]) {
+  const log: Logged[] = [];
   const client = {
-    query: async (sql, params) => {
+    query: async (sql: string, params?: unknown[]) => {
       log.push({ sql, params });
       if (/FROM ticket_dispatch/.test(sql)) return { rows: [queueRow] };
       if (/FROM dispatch_stamps/.test(sql)) return { rows: stamps };
@@ -994,7 +1016,7 @@ function fakeBackfillPool(queueRow, stamps) {
     },
     release: () => log.push({ released: true }),
   };
-  return { log, pool: { connect: async () => client } };
+  return { log, pool: asPool(client) };
 }
 
 const bfRow = {
@@ -1033,13 +1055,14 @@ test('the backfill passes a client, so the cache and engine are actually reached
     const body = { sources_to_targets: [[{ distance: 2.5, time: 300 }]] };
     await backfillRoadDistances({ pool, fetchImpl: okFetch(body) });
     assert.ok(
-      log.some((l) => /FROM road_distance_cache/.test(l.sql)),
+      log.some((l) => /FROM road_distance_cache/.test(l.sql ?? '')),
       'cache SELECT never ran'
     );
     const up = log.find((l) => /SET travel_km/.test(l.sql || ''));
+    assert.ok(up);
     // km, method, id, then the snapshot the row was judged against, then the engine's ETA.
     assert.deepEqual(up.params, [2.5, 'valhalla', 9, null, undefined, '1.00', null, 5]);
-    assert.match(up.sql, /travel_route_minutes = \$8/);
+    assert.match(up.sql ?? '', /travel_route_minutes = \$8/);
     assert.ok(log.some((l) => l.released));
   } finally {
     delete process.env.VALHALLA_URL;
@@ -1101,6 +1124,7 @@ test('a haversine label with a NULL km is not a leg, and a row with nothing to d
       'row never bumped'
     );
     const q = log.find((l) => /FROM ticket_dispatch/.test(l.sql || ''));
+    assert.ok(q?.sql);
     assert.match(q.sql, /travel_km IS NOT NULL AND travel_method/);
     assert.match(q.sql, /chain_km IS NOT NULL AND chain_method/);
   } finally {
@@ -1112,7 +1136,7 @@ test('an unreachable engine does not cost an attempt and stops the pass', async 
   const { log, pool } = fakeBackfillPool(bfRow, bfStamps);
   process.env.VALHALLA_URL = 'http://engine.invalid';
   try {
-    await backfillRoadDistances({ pool, fetchImpl: async () => ({ ok: false }) });
+    await backfillRoadDistances({ pool, fetchImpl: asFetch(async () => ({ ok: false })) });
     assert.ok(!log.some((l) => /road_distance_attempts \+ 1/.test(l.sql || '')));
   } finally {
     delete process.env.VALHALLA_URL;
@@ -1120,10 +1144,10 @@ test('an unreachable engine does not cost an attempt and stops the pass', async 
 });
 
 function twoRowPool() {
-  const log = [];
+  const log: Logged[] = [];
   const rows = [bfRow, { ...bfRow, id: 10 }];
   const client = {
-    query: async (sql, params) => {
+    query: async (sql: string, params?: unknown[]) => {
       log.push({ sql, params });
       if (/FROM ticket_dispatch/.test(sql)) return { rows };
       if (/FROM dispatch_stamps/.test(sql)) return { rows: bfStamps };
@@ -1131,16 +1155,16 @@ function twoRowPool() {
     },
     release: () => {},
   };
-  return { log, pool: { connect: async () => client } };
+  return { log, pool: asPool(client) };
 }
-const bumpedIds = (log) =>
-  log.filter((l) => /road_distance_attempts \+ 1/.test(l.sql || '')).map((l) => l.params[0]);
+const bumpedIds = (log: Logged[]) =>
+  log.filter((l) => /road_distance_attempts \+ 1/.test(l.sql || '')).map((l) => l.params?.[0]);
 
 test('an engine 400 (no route for this pair) costs an attempt and the pass moves on', async () => {
   const { log, pool } = twoRowPool();
   process.env.VALHALLA_URL = 'http://engine.invalid';
   let calls = 0;
-  const fetchImpl = async () =>
+  const fetchImpl = asFetch(async () =>
     ++calls === 1
       ? {
           ok: false,
@@ -1151,12 +1175,12 @@ test('an engine 400 (no route for this pair) costs an attempt and the pass moves
           ok: true,
           status: 200,
           json: async () => ({ sources_to_targets: [[{ distance: 2.5, time: 300 }]] }),
-        };
+        });
   try {
     await backfillRoadDistances({ pool, fetchImpl });
     assert.deepEqual(bumpedIds(log), [9]);
     assert.ok(
-      log.some((l) => /SET travel_km/.test(l.sql || '') && l.params[2] === 10),
+      log.some((l) => /SET travel_km/.test(l.sql || '') && l.params?.[2] === 10),
       'the row behind the unroutable one was never processed'
     );
   } finally {
@@ -1181,7 +1205,7 @@ test('a refused connection, a timeout and a 5xx each cost no attempt and stop th
       let calls = 0;
       await backfillRoadDistances({
         pool,
-        fetchImpl: (...a) => (calls++, fetchImpl(...a)),
+        fetchImpl: asFetch(() => (calls++, fetchImpl())),
       });
       assert.deepEqual(bumpedIds(log), [], name);
       assert.equal(calls, 1, `${name}: pass should stop after the first row`);
@@ -1229,13 +1253,13 @@ test("the chain leg starts from the same technician's stamp, not another's", asy
     },
   ];
   const { pool } = fakeBackfillPool(row, stamps);
-  const urls = [];
+  const urls: { sources: { lat: number }[] }[] = [];
   process.env.VALHALLA_URL = 'http://engine.invalid';
   try {
     const body = { sources_to_targets: [[{ distance: 5, time: 60 }]] };
     await backfillRoadDistances({
       pool,
-      fetchImpl: async (_u, o) => (urls.push(JSON.parse(o.body)), okFetch(body)()),
+      fetchImpl: asFetch(async (_u, o) => (urls.push(JSON.parse(String(o.body))), okFetch(body)('', {}))),
     });
     assert.equal(urls[0].sources[0].lat, 43.65);
   } finally {
@@ -1244,14 +1268,17 @@ test("the chain leg starts from the same technician's stamp, not another's", asy
 });
 
 test('a second pass while one is running is a no-op', async () => {
-  let release: (value?: unknown) => void;
-  const gate = new Promise((r) => (release = r));
+  let release!: () => void;
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
   let connects = 0;
+  // Counts connects, so it cannot be asPool(); same one-place cast.
   const pool = {
     connect: async () => (
       connects++, { query: async () => (await gate, { rows: [] }), release() {} }
     ),
-  };
+  } as unknown as Pool;
   process.env.VALHALLA_URL = 'http://engine.invalid';
   try {
     const first = backfillRoadDistances({ pool });
@@ -1272,7 +1299,7 @@ test('the upgrade UPDATE only lands on a leg still labelled haversine', async ()
     const body = { sources_to_targets: [[{ distance: 2.5, time: 300 }]] };
     await backfillRoadDistances({ pool, fetchImpl: okFetch(body) });
     assert.match(
-      log.find((l) => /SET travel_km/.test(l.sql || '')).sql,
+      log.find((l) => /SET travel_km/.test(l.sql || ''))?.sql ?? '',
       /AND travel_method = 'haversine'/
     );
   } finally {
@@ -1284,10 +1311,15 @@ test('the upgrade UPDATE only lands on a leg still labelled haversine', async ()
 // land" is observable with no database. `live` is the row as it stands now; `queued` is what the
 // pass snapshotted. Mutating `live` from `onStamps` reproduces a re-dispatch mid-pass.
 const SNAPSHOT_COLS = ['prev_ticket_id', 'technician_user_id', 'straight_km', 'chain_straight_km'];
-function fakeGuardedPool(queued, live, stamps, onStamps) {
-  const applied = [];
+function fakeGuardedPool(
+  queued: object,
+  live: Record<string, unknown>,
+  stamps: object[],
+  onStamps: () => void
+) {
+  const applied: Logged[] = [];
   const client = {
-    query: async (sql, params) => {
+    query: async (sql: string, params?: unknown[]) => {
       if (/FROM dispatch_stamps/.test(sql)) {
         onStamps();
         return { rows: stamps };
@@ -1296,7 +1328,7 @@ function fakeGuardedPool(queued, live, stamps, onStamps) {
       if (/^\s*UPDATE ticket_dispatch/.test(sql)) {
         const ok = SNAPSHOT_COLS.every((col) => {
           const m = new RegExp(`${col} IS NOT DISTINCT FROM \\$(\\d+)`).exec(sql);
-          return !m || String(params[m[1] - 1]) === String(live[col]);
+          return !m || String(params?.[Number(m[1]) - 1]) === String(live[col]);
         });
         if (ok) applied.push({ sql, params });
         return { rows: [], rowCount: ok ? 1 : 0 };
@@ -1305,7 +1337,7 @@ function fakeGuardedPool(queued, live, stamps, onStamps) {
     },
     release: () => {},
   };
-  return { applied, pool: { connect: async () => client } };
+  return { applied, pool: asPool(client) };
 }
 
 test('a re-dispatch mid-pass stops the backfill writing a cross-visit chain distance', async () => {
@@ -1358,7 +1390,7 @@ test('a re-dispatch mid-pass stops the backfill writing a cross-visit chain dist
       fetchImpl: okFetch({ sources_to_targets: [[{ distance: 35, time: 2400 }]] }),
     });
     assert.deepEqual(
-      applied.map((a) => a.sql.replace(/\s+/g, ' ').slice(0, 40)),
+      applied.map((a) => (a.sql ?? '').replace(/\s+/g, ' ').slice(0, 40)),
       [],
       'the backfill wrote to a row that had been re-dispatched since it was queued'
     );

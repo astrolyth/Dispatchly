@@ -200,7 +200,13 @@ test('disable needs the password and a code; an admin can reset MFA', async () =
 
   await enrol(cookie);
   const admin = await loginAs(app.baseUrl, await createUser({ role: 'admin' }));
-  assert.equal((await api(app.baseUrl, admin, 'PATCH', `/api/users/${user.id}`, { reset_mfa: true })).status, 200);
+  type Listed = { id: number; mfa_enabled: boolean; mfa_secret_enc?: string };
+  const before = (await api<Listed[]>(app.baseUrl, admin, 'GET', '/api/users')).json.find((u) => u.id === user.id);
+  assert.equal(before?.mfa_enabled, true);
+  assert.equal(before?.mfa_secret_enc, undefined); // the secret never leaves the server
+  const reset = await api<Listed>(app.baseUrl, admin, 'PATCH', `/api/users/${user.id}`, { reset_mfa: true });
+  assert.equal(reset.status, 200);
+  assert.equal(reset.json.mfa_enabled, false);
   assert.deepEqual((await login(user.email)).json.user?.userId, user.id); // straight in again
 });
 

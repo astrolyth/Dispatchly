@@ -64,6 +64,17 @@ export async function adminUsersAction({ request }: ActionFunctionArgs): Promise
     return res.ok ? { ok: true, intent } : { error: result.error, intent };
   }
 
+  if (intent === 'reset_mfa') {
+    const res = await fetch(`/api/users/${formData.get('id')}`, {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reset_mfa: true }),
+    });
+    const result: ApiError = await res.json();
+    return res.ok ? { ok: true, intent } : { error: result.error, intent };
+  }
+
   if (intent === 'deactivate' || intent === 'activate') {
     const id = formData.get('id');
     const res = await fetch(`/api/users/${id}`, {
@@ -216,7 +227,27 @@ export function AdminUsersPage() {
                       {u.is_active ? 'Active' : 'Inactive'}
                     </span>
                   </td>
-                  <td className="px-4 py-3 text-right">
+                  <td className="px-4 py-3 text-right whitespace-nowrap">
+                    {u.mfa_enabled && (
+                      <fetcher.Form
+                        method="post"
+                        className="inline"
+                        onSubmit={(e) => {
+                          // Lost phone and recovery codes: they sign in with the password alone until they set it up again.
+                          if (!window.confirm(`Turn off two-step sign-in for ${u.name}?`)) e.preventDefault();
+                        }}
+                      >
+                        <input type="hidden" name="id" value={u.id} />
+                        <input type="hidden" name="_intent" value="reset_mfa" />
+                        <button
+                          type="submit"
+                          disabled={fetcher.state !== 'idle'}
+                          className="btn btn-ghost text-xs px-3 py-1 text-gray-600"
+                        >
+                          Reset two-step sign-in
+                        </button>
+                      </fetcher.Form>
+                    )}
                     <fetcher.Form method="post" className="inline">
                       <input type="hidden" name="id" value={u.id} />
                       <input

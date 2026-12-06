@@ -6,8 +6,9 @@ import { updateAgentStatus } from '../services/scheduleManager.ts';
 import { authed, isRole, type Handler } from '../types.ts';
 import { diffFields, recordAudit } from '../services/audit.ts';
 
+// Never the password hash or MFA secrets; only whether two-step sign-in is on.
 const SAFE_FIELDS =
-  'id, email, name, role, department, is_active, availability_status, skills, created_at, updated_at';
+  'id, email, name, role, department, is_active, availability_status, skills, created_at, updated_at, (mfa_enabled_at IS NOT NULL) AS mfa_enabled';
 
 /**
  * True when removing admin rights from userId would leave no active admin.
