@@ -3,13 +3,14 @@ import { PageHeader } from '../components/layout/Layout';
 import { PriorityBadge, SlaBadge } from '../components/ui/Badge';
 import { EmptyState } from '../components/ui/EmptyState';
 import { SlaBar } from '../components/ui/SlaBar';
+import type { DispatchJob } from '../types';
 
-export async function fieldJobsLoader() {
+export async function fieldJobsLoader(): Promise<{ jobs: DispatchJob[] }> {
   const res = await fetch('/api/dispatch/mine', { credentials: 'include' });
   return { jobs: res.ok ? await res.json() : [] };
 }
 
-export const DISPATCH_LABEL = {
+export const DISPATCH_LABEL: Partial<Record<string, string>> = {
   scheduled: 'Scheduled',
   en_route: 'En route',
   on_site: 'On site',
@@ -19,7 +20,7 @@ export const DISPATCH_LABEL = {
 };
 
 export default function FieldJobsPage() {
-  const { jobs } = useLoaderData();
+  const { jobs } = useLoaderData<typeof fieldJobsLoader>();
 
   return (
     <div>
@@ -40,7 +41,7 @@ export default function FieldJobsPage() {
                 <span className="text-xs font-medium text-gray-600 ml-auto">
                   {j.assignment_status === 'pending_acceptance'
                     ? 'Awaiting your acceptance'
-                    : (DISPATCH_LABEL[j.dispatch_state] ?? j.dispatch_state)}
+                    : (DISPATCH_LABEL[j.dispatch_state ?? ''] ?? j.dispatch_state)}
                 </span>
               </div>
               <p className="text-sm font-medium text-gray-900">

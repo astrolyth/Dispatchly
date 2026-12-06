@@ -1,12 +1,21 @@
 import { useEffect, useRef } from 'react';
-import { Link, useFetcher, useLoaderData } from 'react-router-dom';
+import {
+  type ActionFunctionArgs,
+  Link,
+  type LoaderFunctionArgs,
+  useFetcher,
+  useLoaderData,
+} from 'react-router-dom';
 import { PageHeader } from '../components/layout/Layout';
 import { PriorityBadge, SlaBadge } from '../components/ui/Badge';
 import { SlaBar } from '../components/ui/SlaBar';
+import type { ActionResult, Dispatch, TicketDetail } from '../types';
 import { currentPosition } from '../utils/geo';
 import { DISPATCH_LABEL } from './FieldJobsPage';
 
-export async function fieldJobLoader({ params }) {
+export async function fieldJobLoader({
+  params,
+}: LoaderFunctionArgs): Promise<{ ticket?: TicketDetail; dispatch?: Dispatch | null; error?: string }> {
   // No signal in a basement is the normal case here: an unhandled rejection would show the
   // technician React Router's error screen with no way back, so every failure becomes { error }.
   try {
@@ -24,17 +33,17 @@ export async function fieldJobLoader({ params }) {
   }
 }
 
-export async function fieldJobAction({ request, params }) {
+export async function fieldJobAction({ request, params }: ActionFunctionArgs): Promise<ActionResult> {
   const formData = await request.formData();
   const intent = formData.get('_intent');
-  const post = async (path, body) => {
+  const post = async (path: string, body?: unknown): Promise<ActionResult> => {
     const res = await fetch(`/api/tickets/${params.id}/${path}`, {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    const result = await res.json().catch(() => ({}));
+    const result: { error?: string } = await res.json().catch(() => ({}));
     return res.ok ? { ok: true, intent } : { error: result.error || 'Request failed', intent };
   };
 
@@ -61,8 +70,10 @@ export async function fieldJobAction({ request, params }) {
   }
 }
 
+type PrimaryAction = { intent: string; label: string; to?: string };
+
 // One primary action from both state machines; anything unexpected renders no action.
-function primaryAction(assignmentStatus, state) {
+function primaryAction(assignmentStatus: string, state: string | undefined): PrimaryAction | null {
   switch (assignmentStatus) {
     case 'pending_acceptance':
       return { intent: 'accept', label: 'Accept' };
@@ -85,23 +96,23 @@ function primaryAction(assignmentStatus, state) {
 }
 
 // Postgres NUMERIC arrives as a string; null means not recorded, not zero.
-const km = (v) => (v == null ? '—' : `${Number(v).toFixed(2)} km`);
+const km = (v: string | null | undefined) => (v == null ? '—' : `${Number(v).toFixed(2)} km`);
 
 export default function FieldJobPage() {
-  const { ticket, dispatch, error: loadError } = useLoaderData();
-  const fetcher = useFetcher();
-  const noteForm = useRef(null);
-  const timeForm = useRef(null);
+  const { ticket, dispatch, error: loadError } = useLoaderData<typeof fieldJobLoader>();
+  const fetcher = useFetcher<typeof fieldJobAction>();
+  const noteForm = useRef<HTMLFormElement>(null);
+  const timeForm = useRef<HTMLFormElement>(null);
   // A note left in the box after it posted invites posting it twice.
   useEffect(() => {
     if (fetcher.state !== 'idle' || !fetcher.data?.ok) return;
     if (fetcher.data.intent === 'add_note') noteForm.current?.reset();
     if (fetcher.data.intent === 'log_time') timeForm.current?.reset();
   }, [fetcher.state, fetcher.data]);
-  if (loadError) {
+  if (loadError || !ticket) {
     return (
       <div className="p-4 space-y-3">
-        <p className="text-sm text-red-600">{loadError}</p>
+        <p className="text-sm text-red-600">{loadError ?? 'Could not load this job'}</p>
         <Link to="/field" className="btn w-full min-h-[44px] flex items-center justify-center">
           Back to My Jobs
         </Link>
@@ -110,20 +121,20 @@ export default function FieldJobPage() {
   }
   const busy = fetcher.state !== 'idle';
   const action = primaryAction(ticket.assignment_status, dispatch?.state);
-  const traveling = ['en_route', 'on_site'].includes(dispatch?.state);
-  const locationMissing = traveling && dispatch.distance_verified === false;
+  const traveling = !!dispatch && ['en_route', 'on_site'].includes(dispatch.state);
+  const locationMissing = traveling && dispatch?.distance_verified === false;
   const error = fetcher.data?.error;
 
   return (
     <div>
-      <PageHeader title={`#${ticket.id} ${ticket.title}`} subtitle={ticket.location} />
+      <PageHeader title={`#${ticket.id} ${ticket.title}`} subtitle={ticket.location ?? undefined} />
       <div className="p-4 space-y-4">
         <div className="card p-4 space-y-2">
           <div className="flex items-center gap-2 flex-wrap">
             <PriorityBadge priority={ticket.priority} />
             <SlaBadge sla={ticket.sla} />
             <span className="text-xs text-gray-600 ml-auto">
-              {DISPATCH_LABEL[dispatch?.state] ?? 'Not dispatched'}
+              {DISPATCH_LABEL[dispatch?.state ?? ''] ?? 'Not dispatched'}
             </span>
           </div>
           <SlaBar sla={ticket.sla} />
@@ -186,7 +197,7 @@ export default function FieldJobPage() {
           </fetcher.Form>
         )}
 
-        {traveling && (
+        {traveling && dispatch && (
           <div className="card p-4 space-y-1 text-sm text-gray-700">
             <p>Travel: {km(dispatch.travel_km)}</p>
             {dispatch.chain_km != null && <p>From previous job: {km(dispatch.chain_km)}</p>}

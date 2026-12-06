@@ -1,23 +1,28 @@
 import { useEffect, useRef, useState } from 'react';
 
 // Emits a PNG data URL on stroke end, null on clear.
-export function SignaturePad({ onChange }) {
-  const canvas = useRef(null);
+export function SignaturePad({ onChange }: { onChange: (dataUrl: string | null) => void }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
   const drawing = useRef(false);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
   const [reset, setReset] = useState(false);
 
+  // The 2D context of the mounted canvas (handlers only run while it is mounted).
+  const ctx2d = () => canvas.current?.getContext('2d') ?? null;
+
   // Backing store = displayed size x devicePixelRatio, or the signature is blurry on a phone.
   // A resize (rotation) invalidates the strokes, so it clears and says so.
   useEffect(() => {
     const c = canvas.current;
+    if (!c) return;
     const size = () => {
       const ratio = window.devicePixelRatio || 1;
       c.width = c.clientWidth * ratio;
       c.height = c.clientHeight * ratio;
       const ctx = c.getContext('2d');
+      if (!ctx) return;
       ctx.scale(ratio, ratio);
       ctx.lineWidth = 2.5;
       ctx.lineCap = 'round';
@@ -37,37 +42,38 @@ export function SignaturePad({ onChange }) {
     return () => ro.disconnect();
   }, []);
 
-  const point = (e) => {
-    const r = canvas.current.getBoundingClientRect();
+  const point = (e: React.PointerEvent<HTMLCanvasElement>): [number, number] => {
+    const r = e.currentTarget.getBoundingClientRect();
     return [e.clientX - r.left, e.clientY - r.top];
   };
-  const down = (e) => {
+  const down = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return; // right-click must not draw
+    const ctx = ctx2d();
+    if (!ctx) return;
     setReset(false);
-    canvas.current.setPointerCapture(e.pointerId);
+    e.currentTarget.setPointerCapture(e.pointerId);
     drawing.current = true;
-    const ctx = canvas.current.getContext('2d');
     const [x, y] = point(e);
     ctx.beginPath();
     ctx.moveTo(x, y);
     ctx.lineTo(x + 0.01, y); // a tap leaves a dot
     ctx.stroke();
   };
-  const move = (e) => {
-    if (!drawing.current) return;
-    const ctx = canvas.current.getContext('2d');
+  const move = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const ctx = ctx2d();
+    if (!drawing.current || !ctx) return;
     const [x, y] = point(e);
     ctx.lineTo(x, y);
     ctx.stroke();
   };
   const up = () => {
-    if (!drawing.current) return;
+    if (!drawing.current || !canvas.current) return;
     drawing.current = false;
     onChange(canvas.current.toDataURL('image/png'));
   };
   const clear = () => {
     const c = canvas.current;
-    c.getContext('2d').clearRect(0, 0, c.width, c.height);
+    if (c) c.getContext('2d')?.clearRect(0, 0, c.width, c.height);
     setReset(false);
     onChange(null);
   };

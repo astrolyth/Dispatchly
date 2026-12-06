@@ -1,14 +1,15 @@
 import { formatDistanceToNow } from 'date-fns';
 import { useState } from 'react';
-import { useFetcher, useLoaderData } from 'react-router-dom';
+import { type ActionFunctionArgs, useFetcher, useLoaderData } from 'react-router-dom';
 import { RoleGate } from '../components/auth/RoleGate';
 import { PageHeader } from '../components/layout/Layout';
 import { PriorityBadge, SlaBadge } from '../components/ui/Badge';
 import { EmptyState } from '../components/ui/EmptyState';
 import { SlaBar } from '../components/ui/SlaBar';
 import { CAN_DISPATCH } from '../context/AuthContext';
+import type { ActionResult, DispatchJob, FieldTechnician } from '../types';
 
-export async function dispatchBoardLoader() {
+export async function dispatchBoardLoader(): Promise<{ rows: DispatchJob[]; technicians: FieldTechnician[] }> {
   const [boardRes, rosterRes] = await Promise.all([
     fetch('/api/dispatch', { credentials: 'include' }),
     fetch('/api/dispatch/technicians', { credentials: 'include' }),
@@ -18,18 +19,18 @@ export async function dispatchBoardLoader() {
   return { rows, technicians };
 }
 
-export async function dispatchBoardAction({ request }) {
+export async function dispatchBoardAction({ request }: ActionFunctionArgs): Promise<ActionResult> {
   const formData = await request.formData();
   const intent = formData.get('_intent');
   const ticketId = formData.get('ticket_id');
-  const post = async (path, body) => {
+  const post = async (path: string, body: unknown): Promise<ActionResult> => {
     const res = await fetch(`/api/tickets/${ticketId}/${path}`, {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    const result = await res.json().catch(() => ({}));
+    const result: { error?: string } = await res.json().catch(() => ({}));
     return res.ok ? { ok: true, intent } : { error: result.error || 'Request failed', intent };
   };
 
@@ -47,14 +48,14 @@ export async function dispatchBoardAction({ request }) {
   }
 }
 
-const DOT = {
+const DOT: Partial<Record<string, string>> = {
   available: 'bg-green-400',
   on_duty: 'bg-blue-400',
   on_call: 'bg-purple-500',
   busy: 'bg-amber-400',
 };
 
-const STATE_LABEL = {
+const STATE_LABEL: Partial<Record<string, string>> = {
   scheduled: 'Scheduled',
   en_route: 'En route',
   on_site: 'On site',
@@ -63,26 +64,30 @@ const STATE_LABEL = {
   cancelled: 'Cancelled',
 };
 
-const ASSIGN_LABEL = {
+const ASSIGN_LABEL: Partial<Record<string, string>> = {
   pending_acceptance: 'Pending Acceptance',
   accepted: 'Accepted',
   declined: 'Declined',
   unassigned: 'Unassigned',
 };
 
-function QueueRow({ row, technicians }) {
-  const fetcher = useFetcher();
-  const [suggested, setSuggested] = useState(null);
+// GET /api/dispatch/suggest/:ticketId — a user row, or null when nobody fits.
+type Suggested = { id?: number; user_id?: number; name?: string } | null;
+
+function QueueRow({ row, technicians }: { row: DispatchJob; technicians: FieldTechnician[] }) {
+  const fetcher = useFetcher<typeof dispatchBoardAction>();
+  // undefined = not asked yet, false = asked and nobody matched
+  const [suggested, setSuggested] = useState<Suggested | false | undefined>(undefined);
   const [techId, setTechId] = useState('');
   const busy = fetcher.state !== 'idle';
   // 'closed' included: createDispatch 409s on it, so offering Assign is a trap. 'cancelled' is
   // deliberately left assignable — that is the revive path.
-  const inField = ['en_route', 'on_site', 'work_complete', 'closed'].includes(row.dispatch_state);
+  const inField = ['en_route', 'on_site', 'work_complete', 'closed'].includes(row.dispatch_state ?? '');
   const error = fetcher.data?.error;
 
   const suggest = async () => {
     const res = await fetch(`/api/dispatch/suggest/${row.id}`, { credentials: 'include' });
-    const data = res.ok ? await res.json() : { suggested: null };
+    const data: { suggested: Suggested } = res.ok ? await res.json() : { suggested: null };
     setSuggested(data.suggested ?? false);
     if (data.suggested) setTechId(String(data.suggested.id ?? data.suggested.user_id ?? ''));
   };
@@ -142,7 +147,7 @@ function QueueRow({ row, technicians }) {
   );
 }
 
-function TechnicianCard({ tech }) {
+function TechnicianCard({ tech }: { tech: FieldTechnician }) {
   const seen =
     tech.last_lat != null && tech.last_lng != null && tech.last_seen_at
       ? `${Number(tech.last_lat).toFixed(4)}, ${Number(tech.last_lng).toFixed(4)} · ${formatDistanceToNow(new Date(tech.last_seen_at), { addSuffix: true })}`
@@ -166,7 +171,7 @@ function TechnicianCard({ tech }) {
 }
 
 function FlagForm() {
-  const fetcher = useFetcher();
+  const fetcher = useFetcher<typeof dispatchBoardAction>();
   return (
     <fetcher.Form method="post" className="flex items-center gap-2">
       <input type="hidden" name="_intent" value="flag_onsite" />
@@ -176,6 +181,7 @@ function FlagForm() {
         min="1"
         required
         placeholder="Ticket #"
+        aria-label="Ticket number"
         className="input text-sm w-28"
       />
       <button type="submit" disabled={fetcher.state !== 'idle'} className="btn text-sm">
@@ -187,7 +193,7 @@ function FlagForm() {
 }
 
 export default function DispatchBoardPage() {
-  const { rows, technicians } = useLoaderData();
+  const { rows, technicians } = useLoaderData<typeof dispatchBoardLoader>();
 
   return (
     <RoleGate

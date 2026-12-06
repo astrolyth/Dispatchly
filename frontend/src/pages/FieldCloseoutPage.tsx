@@ -3,7 +3,10 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { SignaturePad } from '../components/dispatch/SignaturePad';
 import { PageHeader } from '../components/layout/Layout';
 
-const emptyPart = () => ({ part_name: '', part_number: '', quantity: '1', unit: 'ea' });
+type Part = { part_name: string; part_number: string; quantity: string; unit: string };
+type TextField = 'work_performed' | 'root_cause' | 'recommendations' | 'follow_up_notes' | 'customer_name';
+
+const emptyPart = (): Part => ({ part_name: '', part_number: '', quantity: '1', unit: 'ea' });
 
 export default function FieldCloseoutPage() {
   const { id } = useParams();
@@ -16,21 +19,23 @@ export default function FieldCloseoutPage() {
     follow_up_notes: '',
     customer_name: '',
   });
-  const [parts, setParts] = useState([]);
-  const [photos, setPhotos] = useState([]); // uploaded attachment ids
+  const [parts, setParts] = useState<Part[]>([]);
+  const [photos, setPhotos] = useState<number[]>([]); // uploaded attachment ids
   const [uploading, setUploading] = useState(false);
-  const [signature, setSignature] = useState(null);
+  const [signature, setSignature] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState<string | null>(null);
 
-  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
-  const setPart = (i, k, v) => setParts((p) => p.map((x, j) => (j === i ? { ...x, [k]: v } : x)));
+  const set = (k: TextField) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+    setForm((f) => ({ ...f, [k]: e.target.value }));
+  const setPart = (i: number, k: keyof Part, v: string) =>
+    setParts((p) => p.map((x, j) => (j === i ? { ...x, [k]: v } : x)));
 
   const canSubmit =
     form.work_performed.trim() && form.customer_name.trim() && signature && !submitting;
 
-  async function upload(e) {
-    const files = [...e.target.files];
+  async function upload(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = [...(e.target.files ?? [])];
     e.target.value = '';
     setUploading(true);
     setError(null);
@@ -43,18 +48,19 @@ export default function FieldCloseoutPage() {
           credentials: 'include',
           body,
         });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || 'Photo upload failed');
-        setPhotos((p) => [...p, data.id]);
+        const data: { id?: number; error?: string } = await res.json().catch(() => ({}));
+        if (!res.ok || data.id === undefined) throw new Error(data.error || 'Photo upload failed');
+        const photoId = data.id;
+        setPhotos((p) => [...p, photoId]);
       } catch (err) {
-        setError(err.message);
+        setError((err as Error).message);
         break;
       }
     }
     setUploading(false);
   }
 
-  async function submit(e) {
+  async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setSubmitting(true);
     setError(null);
@@ -71,11 +77,11 @@ export default function FieldCloseoutPage() {
           signature,
         }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data: { error?: string } = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Could not submit');
       navigate(`/field/${id}`);
     } catch (err) {
-      setError(err.message || 'Could not submit — check your signal and try again');
+      setError((err as Error).message || 'Could not submit — check your signal and try again');
       setSubmitting(false);
     }
   }
@@ -126,6 +132,7 @@ export default function FieldCloseoutPage() {
             <textarea
               rows={2}
               placeholder="Follow-up notes"
+              aria-label="Follow-up notes"
               value={form.follow_up_notes}
               onChange={set('follow_up_notes')}
               className="input w-full"

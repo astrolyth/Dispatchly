@@ -1,14 +1,18 @@
 import { format, subDays } from 'date-fns';
-import { Form, useLoaderData } from 'react-router-dom';
+import { Form, type LoaderFunctionArgs, useLoaderData } from 'react-router-dom';
 import { RoleGate } from '../components/auth/RoleGate';
 import { PageHeader } from '../components/layout/Layout';
 import { EmptyState } from '../components/ui/EmptyState';
 import { CAN_DISPATCH } from '../context/AuthContext';
+import type { MileageReport } from '../types';
 
-export async function mileageLoader({ request }) {
+export async function mileageLoader({ request }: LoaderFunctionArgs): Promise<Partial<MileageReport> & { error?: string }> {
   const q = new URL(request.url).searchParams;
   const qs = new URLSearchParams();
-  for (const k of ['from', 'to']) if (q.get(k)) qs.set(k, q.get(k));
+  for (const k of ['from', 'to']) {
+    const v = q.get(k);
+    if (v) qs.set(k, v);
+  }
   try {
     const res = await fetch(`/api/dispatch/mileage?${qs}`, { credentials: 'include' });
     const body = await res.json().catch(() => ({}));
@@ -20,11 +24,11 @@ export async function mileageLoader({ request }) {
 }
 
 // NUMERIC arrives as a string; sum with Number() or it concatenates
-const n = (v) => Number(v ?? 0);
-const fmt = (v) => n(v).toFixed(2);
+const n = (v: string | number | null | undefined) => Number(v ?? 0);
+const fmt = (v: string | number | null | undefined) => n(v).toFixed(2);
 
 export default function MileageReportPage() {
-  const { from, to, technicians = [], error } = useLoaderData();
+  const { from, to, technicians = [], error } = useLoaderData<typeof mileageLoader>();
   const today = format(new Date(), 'yyyy-MM-dd');
 
   return (
@@ -89,7 +93,7 @@ export default function MileageReportPage() {
                       className="border-b border-gray-50"
                     >
                       <td className="p-3 font-medium text-gray-800">
-                        {t.technician_name ?? t.name ?? `#${t.technician_id}`}
+                        {t.technician_name ?? `#${t.technician_id}`}
                       </td>
                       <td className="p-3 text-right">{t.visits}</td>
                       <td className="p-3 text-right">{fmt(t.travel_km)}</td>
