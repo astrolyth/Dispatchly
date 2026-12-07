@@ -2,23 +2,25 @@
   "name": "dispatchly-backend",
   "version": "1.0.0",
   "description": "Dispatchly ITSM — Node.js / Express / PostgreSQL API",
-  "main": "src/index.js",
+  "main": "dist/src/index.js",
   "engines": {
     "node": ">=26",
     "npm": ">=10"
   },
   "scripts": {
-    "start": "node src/index.js",
-    "dev": "nodemon src/index.js",
-    "migrate": "node src/db/migrate.js up",
-    "migrate:down": "node src/db/migrate.js down",
-    "migrate:status": "node src/db/migrate.js status",
-    "seed": "node src/db/seed.js",
-    "lint": "biome lint ./src",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node --enable-source-maps dist/src/index.js",
+    "dev": "tsx watch src/index.ts",
+    "migrate": "tsx src/db/migrate.ts up",
+    "migrate:down": "tsx src/db/migrate.ts down",
+    "migrate:status": "tsx src/db/migrate.ts status",
+    "seed": "tsx src/db/seed.ts",
+    "lint": "biome lint ./src ./int ./testkit",
     "format": "biome format ./src --write",
     "check": "biome check ./src",
-    "test": "node --test 'src/**/*.test.js'",
-    "test:int": "node --test --test-concurrency=1 'int/**/*.int.test.js'"
+    "test": "node --import tsx --test 'src/**/*.test.ts'",
+    "test:int": "DB_NAME=${TEST_DB_NAME:-dispatchly_test} node --import tsx --test --test-concurrency=1 'int/**/*.int.test.ts'",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",
@@ -32,10 +34,21 @@
     "multer": "^2.5.0",
     "node-cron": "^4.6.0",
     "nodemailer": "^10.6.0",
+    "openid-client": "^6.9.1",
     "pg": "^8.22.0"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.0",
-    "nodemon": "^3.1.14"
-  }
+    "@types/cookie-parser": "^1.4.10",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^26.6.11",
+    "@types/nodemailer": "^8.0.2",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  },
+  "type": "module"
 }
